@@ -11,7 +11,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "suite"
 
-from PyQt5.QtCore import Qt, QTimer, QSize, QCoreApplication
+from PyQt5.QtCore import Qt, QTimer, QSize, QCoreApplication, QSettings
 from PyQt5.QtGui import QIcon, QFont, QKeySequence
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QHBoxLayout, QVBoxLayout, QLabel,
                              QStackedWidget, QButtonGroup, QShortcut)
@@ -71,6 +71,11 @@ class FenetrePrincipale(QMainWindow):
         self.setWindowTitle("Suite TICE")
         self.setMinimumSize(1180, 720)
         self.resize(1360, 840)
+        # Taille, position et état (agrandie ou non) de la dernière fermeture, propres à ce poste
+        self.reglages = QSettings("Suite_TICE", "Suite_TICE")
+        geometrie = self.reglages.value("fenetre/geometrie")
+        if geometrie is not None:
+            self.restoreGeometry(geometrie)
         ico = core.ressource("icone.ico")
         if os.path.exists(ico):
             self.setWindowIcon(QIcon(ico))
@@ -326,6 +331,10 @@ class FenetrePrincipale(QMainWindow):
             toast(self, "Base verrouillée", "info")
         else:
             self.aller("acl")
+
+    def closeEvent(self, event):
+        self.reglages.setValue("fenetre/geometrie", self.saveGeometry())
+        super().closeEvent(event)
 
     def _verifier_expiration(self):
         if self.service.est_deverrouillee() and self.service.expiration and time.time() > self.service.expiration:
