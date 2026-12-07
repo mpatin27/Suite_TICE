@@ -2,7 +2,7 @@
 ; Le dossier dist\Suite_TICE est produit par ..\build.ps1
 ; La CI (GitHub Actions) passe /DAppVersion=x.y depuis l'étiquette de version
 #ifndef AppVersion
-  #define AppVersion "5.1"
+  #define AppVersion "5.1.1"
 #endif
 
 [Setup]
