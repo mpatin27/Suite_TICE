@@ -151,3 +151,15 @@ def test_interventions():
     core.enregistrer_tickets([t])
     lus = core.tickets()
     assert lus[0]["probleme"] == "Vidéoprojecteur ; ne s'allume pas" and lus[0]["statut"] == "À faire"
+
+
+def test_tous_les_modules_se_chargent():
+    """Chaque module de l'application s'importe (une erreur de syntaxe dans une page rarement ouverte est détectée)."""
+    import importlib
+    import pkgutil
+    import suite
+    import suite.pages
+    for paquet in (suite, suite.pages):
+        for m in pkgutil.iter_modules(paquet.__path__):
+            if m.name != "main":  # main charge QtWebEngine et choisit le thème au chargement
+                importlib.import_module(f"{paquet.__name__}.{m.name}")

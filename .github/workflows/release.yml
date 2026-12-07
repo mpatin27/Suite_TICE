@@ -47,6 +47,9 @@ jobs:
           if (-not $notes -or $notes -eq (git log -1 --format=%B | Out-String).Trim()) { $notes = "Suite TICE $env:VERSION" }
           Set-Content -Path notes_version.md -Value $notes -Encoding utf8
 
+      - name: Compilation de tous les fichiers Python
+        run: python -m compileall -q suite tests
+
       - name: Tests
         run: python -m pytest tests -q
 

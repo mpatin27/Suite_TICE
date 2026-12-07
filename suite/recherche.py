@@ -178,8 +178,7 @@ class PaletteRecherche(QDialog):
                 self._titre("Interventions ouvertes")
                 for t in tickets[:4]:
                     self._ajouter("outil", T.MODULES["interventions"]["couleur"], t["lieu"] or t["demandeur"] or "Intervention",
-                                  t["probleme"].replace("
-", " ")[:70],
+                                  t["probleme"].replace("\n", " ")[:70],
                                   lambda x=t: (f.aller("interventions"), f.p_interventions.editer(x)))
             attest = [a for a in self._attest if q.replace(" ", "_") in core.normaliser_nom(a["nom"]).replace(" ", "_")]
             if attest:
