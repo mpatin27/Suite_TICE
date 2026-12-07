@@ -1,0 +1,95 @@
+"""Tests sans interface (exécutés aussi par GitHub Actions) : chiffrement, import CMIL, prêts, inventaire."""
+import base64
+import hashlib
+import json
+import os
+import sys
+from datetime import datetime, timedelta
+
+import pytest
+from cryptography.fernet import Fernet, InvalidToken
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from suite import core  # noqa: E402
+from suite.mises_a_jour import plus_recente, version_tuple  # noqa: E402
+
+COMPTES = [
+    {"nom": "DUPONT Jean", "type": "Élève", "classe": "1G1", "login": "jdupont", "mdp": "Abc<&>12", "archive": "20250901_a.pdf"},
+    {"nom": "DUPONT Jeanne", "type": "Élève", "classe": "1G1", "login": "jdupont2", "mdp": "Zz9\\1", "archive": "20250901_a.pdf"},
+    {"nom": "MARTIN Anne", "type": "Élève", "classe": "2nde 3", "login": "amartin", "mdp": "x"},
+    {"nom": "PETIT Paul", "type": "Enseignant", "classe": "-", "login": "ppetit", "mdp": ""},
+]
+
+
+@pytest.fixture(autouse=True)
+def donnees(tmp_path):
+    core.P.recharger(str(tmp_path))
+    core.P.session = str(tmp_path / "local" / "session.bin")
+    core.P.ancienne_session = str(tmp_path / "tice_session.dat")
+    yield tmp_path
+
+
+def test_chiffrement_v2_et_mauvais_pin():
+    core.Coffre.nouveau("123456").ecrire(COMPTES)
+    with open(core.P.db, "rb") as f:
+        assert f.read().startswith(b"TICE2\n")
+    assert core.Coffre.depuis_pin("123456").lire() == COMPTES
+    with pytest.raises(InvalidToken):
+        core.Coffre.depuis_pin("000000")
+
+
+def test_lecture_ancien_format_v1():
+    cle = base64.urlsafe_b64encode(hashlib.sha256(b"1234").digest())
+    with open(core.P.db, "wb") as f:
+        f.write(Fernet(cle).encrypt(json.dumps(COMPTES).encode()))
+    c = core.Coffre.depuis_pin("1234")
+    assert c.version == 1 and c.lire() == COMPTES
+
+
+def test_comparer_import_ne_propose_que_les_absents_des_groupes_du_pdf():
+    nouveaux = [dict(COMPTES[0], mdp="Nouveau1"), {"nom": "NOUVEL Eleve", "type": "Élève", "classe": "1G1",
+                                                    "login": "neleve", "mdp": "p"}]
+    d = core.comparer_import(COMPTES, nouveaux)
+    assert [c["login"] for c in d["ajouts"]] == ["neleve"]
+    assert [m[0]["login"] for m in d["modifs"]] == ["jdupont"] and d["modifs"][0][2] == ["mdp"]
+    # jdupont2 (même classe, absent du PDF) est proposé ; la 2nde 3 et l'enseignant ne le sont pas
+    assert [c["login"] for c in d["absents"]] == ["jdupont2"]
+
+
+def test_fusion_note_la_date_de_passage():
+    existants = [dict(c) for c in COMPTES]
+    core.fusionner_comptes(existants, [dict(COMPTES[2])])
+    assert core.date_vu(existants[2]).date() == datetime.now().date()
+    assert core.date_vu(existants[0]) == datetime(2025, 9, 1)   # repli sur la date de l'archive
+    assert core.date_vu(existants[3]) is None
+
+
+def test_etat_pret():
+    now = datetime(2026, 12, 10)
+    assert core.etat_pret({"date": "01/12/2026", "prevu": ""}, now) == (9, "long")
+    assert core.etat_pret({"date": "08/12/2026", "prevu": ""}, now) == (2, "")
+    assert core.etat_pret({"date": "01/12/2026", "prevu": "20/12/2026"}, now) == (9, "")
+    assert core.etat_pret({"date": "08/12/2026", "prevu": "09/12/2026"}, now) == (2, "depasse")
+
+
+def test_prets_et_inventaire():
+    id1 = core.ajouter_pret("DUPONT Jean", "Clé USB", "", "")
+    core.ajouter_pret("MARTIN Anne", "clé usb", "", (datetime.now() + timedelta(days=1)).strftime("%d/%m/%Y"))
+    core.enregistrer_inventaire([{"id": "1", "materiel": "Clé USB", "quantite": 3, "note": ""}])
+    assert core.disponibilites()["cle usb"][1:] == (2, 1)
+    core.marquer_rendu(id1)
+    assert core.disponibilites()["cle usb"][1:] == (1, 2)
+    assert next(p for p in core.prets() if p["id"] == id1)["statut"] == "Rendu"
+
+
+def test_journal():
+    core.journaliser("Copie des identifiants", COMPTES + COMPTES[:2])
+    l = core.journal()[-1]
+    assert l[3] == "Copie des identifiants" and "et 1 autre" in l[4]
+
+
+def test_accords_et_versions():
+    assert core.nb(1, "prêt") == "1 prêt" and core.nb(3, "prêt") == "3 prêts"
+    assert core.nb(2, "mise à jour", "mises à jour") == "2 mises à jour"
+    assert version_tuple("v5.10.1") == (5, 10, 1)
+    assert plus_recente("v5.10", "5.9") and not plus_recente("5.1", "5.1")

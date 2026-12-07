@@ -1,0 +1,686 @@
+"""
+Cœur de la Suite TICE (sans interface) :
+chemins, configuration, chiffrement de la base, session, fichiers CSV et données métier.
+"""
+import os
+import sys
+import io
+import re
+import csv
+import json
+import time
+import html
+import base64
+import ctypes
+import shutil
+import hashlib
+import secrets
+import tempfile
+import unicodedata
+from datetime import datetime
+
+from cryptography.fernet import Fernet, InvalidToken
+
+VERSION = "5.1"
+APP_NAME = "Suite_TICE"
+
+__all__ = ["InvalidToken"]
+
+
+# ---------------------------------------------------------------------------
+# Chemins et configuration
+# ---------------------------------------------------------------------------
+
+def est_compile():
+    return getattr(sys, "frozen", False)
+
+
+def get_projet_dir():
+    """Racine du projet en développement (parent du dossier suite/)."""
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def get_install_dir():
+    if est_compile():
+        return os.path.dirname(sys.executable)
+    return get_projet_dir()
+
+
+def ressource(nom):
+    """Fichier embarqué (modèles HTML, icône)."""
+    if hasattr(sys, "_MEIPASS"):
+        return os.path.join(sys._MEIPASS, "ressources", nom)
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "ressources", nom)
+
+
+def fichier_config():
+    return os.path.join(get_install_dir(), "config_lobby.json")
+
+
+def charger_config():
+    try:
+        with open(fichier_config(), "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+            if isinstance(cfg, dict):
+                return cfg
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def sauvegarder_config(config):
+    ecrire_atomique(fichier_config(), json.dumps(config, ensure_ascii=False, indent=2).encode("utf-8"))
+
+
+def dossier_donnees_defaut():
+    if est_compile():
+        return get_install_dir()
+    return os.path.join(get_projet_dir(), "donnees_dev")
+
+
+class Chemins:
+    """
+    Emplacements des données. Recalculés par recharger() quand le dossier
+    des données change dans les paramètres.
+    """
+
+    def __init__(self):
+        local = os.path.join(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(), APP_NAME)
+        self.local = local
+        self.session = os.path.join(local, "session.bin")
+        self.impressions = os.path.join(local, "impressions")
+        self.ancienne_session = os.path.join(tempfile.gettempdir(), "tice_session.dat")
+        self.recharger()
+
+    def recharger(self, racine=None):
+        if racine is None:
+            perso = (charger_config().get("dossier_donnees") or "").strip()
+            perso = os.path.expandvars(os.path.expanduser(perso)) if perso else ""
+            racine = perso if perso and os.path.isdir(perso) else dossier_donnees_defaut()
+        os.makedirs(racine, exist_ok=True)
+        self.racine = racine
+        self.db = os.path.join(racine, "base_identifiants.enc")
+        self.sauvegardes = os.path.join(racine, "Sauvegardes_Base")
+        self.archives = os.path.join(racine, "Archives_CMIL")
+        self.attestations = os.path.join(racine, "Attestations_Reset")
+        self.bons = os.path.join(racine, "Bons_de_Pret")
+        self.hist_imports = os.path.join(racine, "historique_imports.csv")
+        self.hist_interventions = os.path.join(racine, "historique_interventions.csv")
+        self.prets = os.path.join(racine, "prets_materiel.csv")
+        self.inventaire = os.path.join(racine, "inventaire_materiel.csv")
+        self.journal = os.path.join(racine, "journal_acces.csv")
+        self.rapports = os.path.join(racine, "Rapports_Diagnostic")
+
+
+P = Chemins()
+
+DUREE_SESSION_HEURES = 8
+LONGUEUR_MIN_PIN = 6
+
+
+def assurer_dossier(chemin):
+    os.makedirs(chemin, exist_ok=True)
+    return chemin
+
+
+# ---------------------------------------------------------------------------
+# Fichiers
+# ---------------------------------------------------------------------------
+
+def ecrire_atomique(chemin, donnees: bytes):
+    """Écrit dans un fichier temporaire puis remplace : jamais de fichier à moitié écrit."""
+    dossier = os.path.dirname(os.path.abspath(chemin))
+    os.makedirs(dossier, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp_", dir=dossier)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(donnees)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, chemin)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def fichier_impression(nom):
+    """PDF temporaire d'impression (contient des mots de passe : purgé automatiquement)."""
+    assurer_dossier(P.impressions)
+    return os.path.join(P.impressions, f"{datetime.now():%Y%m%d_%H%M%S}_{nom}")
+
+
+def purger_impressions(age_max_heures=12):
+    if not os.path.isdir(P.impressions):
+        return
+    limite = time.time() - age_max_heures * 3600
+    for f in os.listdir(P.impressions):
+        chemin = os.path.join(P.impressions, f)
+        try:
+            if os.path.isfile(chemin) and os.path.getmtime(chemin) < limite:
+                os.remove(chemin)
+        except OSError:
+            pass  # encore ouvert dans le lecteur PDF
+
+
+def ouvrir_fichier(chemin):
+    if hasattr(os, "startfile"):
+        os.startfile(chemin)
+
+
+def montrer_dans_explorateur(chemin):
+    import subprocess
+    subprocess.Popen(["explorer", "/select,", os.path.normpath(chemin)])
+
+
+def lire_csv(chemin):
+    """Lignes d'un CSV « ; » sans l'en-tête. Liste vide si absent."""
+    if not os.path.exists(chemin):
+        return []
+    with open(chemin, "r", encoding="utf-8-sig", newline="") as f:
+        lignes = list(csv.reader(f, delimiter=";"))
+    return [l for l in lignes[1:] if l]
+
+
+def ajouter_ligne_csv(chemin, entete, ligne):
+    nouveau = not os.path.exists(chemin)
+    with open(chemin, "a", newline="", encoding="utf-8-sig" if nouveau else "utf-8") as f:
+        w = csv.writer(f, delimiter=";")
+        if nouveau:
+            w.writerow(entete)
+        w.writerow(ligne)
+
+
+def ecrire_csv(chemin, entete, lignes):
+    tampon = io.StringIO(newline="")
+    w = csv.writer(tampon, delimiter=";")
+    w.writerow(entete)
+    w.writerows(lignes)
+    ecrire_atomique(chemin, tampon.getvalue().encode("utf-8-sig"))
+
+
+# ---------------------------------------------------------------------------
+# Texte
+# ---------------------------------------------------------------------------
+
+def esc(texte):
+    return html.escape(str(texte if texte is not None else ""), quote=True)
+
+
+def sans_accents(texte):
+    return "".join(c for c in unicodedata.normalize("NFD", texte or "") if unicodedata.category(c) != "Mn")
+
+
+def nb(n, singulier, pluriel=None):
+    """« 1 compte », « 3 comptes » : accorde le libellé au nombre."""
+    return f"{n} {singulier if n <= 1 else (pluriel or singulier + 's')}"
+
+
+def nom_fichier_sur(texte):
+    return re.sub(r"[^a-zA-Z0-9]", "_", sans_accents(texte))
+
+
+def normaliser_nom(texte):
+    return " ".join(sans_accents(texte).split()).casefold()
+
+
+def initiales(nom):
+    mots = [m for m in re.split(r"[\s\-]+", nom or "") if m]
+    if not mots:
+        return "?"
+    if len(mots) == 1:
+        return mots[0][:2].upper()
+    return (mots[0][0] + mots[-1][0]).upper()
+
+
+MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet",
+        "août", "septembre", "octobre", "novembre", "décembre"]
+JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+
+
+def date_longue(d=None):
+    d = d or datetime.now()
+    return f"{JOURS[d.weekday()].capitalize()} {d.day} {MOIS[d.month - 1]} {d.year}"
+
+
+def parse_date(texte):
+    for fmt in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(texte.strip(), fmt)
+        except (ValueError, AttributeError):
+            continue
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Chiffrement de la base
+# ---------------------------------------------------------------------------
+# v2 : b"TICE2\n" + sel(base64) + b"\n" + jeton Fernet ; clé = PBKDF2-HMAC-SHA256(PIN, sel, 600 000)
+# v1 (ancien) : jeton Fernet seul ; clé = SHA-256(PIN) sans sel
+
+MAGIC_V2 = b"TICE2\n"
+ITERATIONS_PBKDF2 = 600_000
+
+
+def _cle_v1(pin):
+    return base64.urlsafe_b64encode(hashlib.sha256(pin.encode()).digest())
+
+
+def _cle_v2(pin, sel):
+    return base64.urlsafe_b64encode(hashlib.pbkdf2_hmac("sha256", pin.encode(), sel, ITERATIONS_PBKDF2, dklen=32))
+
+
+def _lire_fichier_base():
+    with open(P.db, "rb") as f:
+        contenu = f.read()
+    if contenu.startswith(MAGIC_V2):
+        sel_b64, _, jeton = contenu[len(MAGIC_V2):].partition(b"\n")
+        return 2, base64.b64decode(sel_b64), jeton.strip()
+    return 1, None, contenu.strip()
+
+
+class Coffre:
+    """Clé de déchiffrement déverrouillée."""
+
+    def __init__(self, cle, version, sel):
+        self.cle = cle
+        self.version = version
+        self.sel = sel
+        self.fernet = Fernet(cle)
+
+    @classmethod
+    def depuis_pin(cls, pin):
+        """Lève InvalidToken si le PIN est faux."""
+        version, sel, jeton = _lire_fichier_base()
+        coffre = cls(_cle_v2(pin, sel) if version == 2 else _cle_v1(pin), version, sel)
+        coffre.fernet.decrypt(jeton)
+        return coffre
+
+    @classmethod
+    def nouveau(cls, pin):
+        sel = secrets.token_bytes(16)
+        return cls(_cle_v2(pin, sel), 2, sel)
+
+    def lire(self):
+        version, sel, jeton = _lire_fichier_base()
+        if version != self.version or (version == 2 and sel != self.sel):
+            raise InvalidToken()
+        return json.loads(self.fernet.decrypt(jeton).decode("utf-8"))
+
+    def ecrire(self, comptes):
+        if self.version != 2:
+            raise RuntimeError("Migrer la base au format v2 avant d'écrire.")
+        sauvegarder_copie_base()
+        donnees = json.dumps(comptes, ensure_ascii=False).encode("utf-8")
+        ecrire_atomique(P.db, MAGIC_V2 + base64.b64encode(self.sel) + b"\n" + self.fernet.encrypt(donnees))
+
+
+def sauvegarder_copie_base(nb_max=30):
+    if not os.path.exists(P.db):
+        return
+    assurer_dossier(P.sauvegardes)
+    shutil.copy2(P.db, os.path.join(P.sauvegardes, f"base_identifiants_{datetime.now():%Y%m%d_%H%M%S_%f}.enc"))
+    copies = sorted(f for f in os.listdir(P.sauvegardes) if f.endswith(".enc"))
+    for ancien in copies[:-nb_max]:
+        try:
+            os.remove(os.path.join(P.sauvegardes, ancien))
+        except OSError:
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Session (DPAPI) : la clé dérivée, jamais le PIN, chiffrée par le compte Windows
+# ---------------------------------------------------------------------------
+
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+
+def _blob(donnees):
+    tampon = ctypes.create_string_buffer(donnees, len(donnees))
+    return _DATA_BLOB(len(donnees), ctypes.cast(tampon, ctypes.POINTER(ctypes.c_char))), tampon
+
+
+def _dpapi(donnees: bytes, proteger: bool):
+    crypt32, kernel32 = ctypes.windll.crypt32, ctypes.windll.kernel32
+    entree, _t1 = _blob(donnees)
+    entropie, _t2 = _blob(b"Suite_TICE/session")
+    sortie = _DATA_BLOB()
+    if proteger:
+        ok = crypt32.CryptProtectData(ctypes.byref(entree), ctypes.c_wchar_p("Suite TICE"), ctypes.byref(entropie),
+                                      None, None, 0x01, ctypes.byref(sortie))
+    else:
+        ok = crypt32.CryptUnprotectData(ctypes.byref(entree), None, ctypes.byref(entropie),
+                                        None, None, 0x01, ctypes.byref(sortie))
+    if not ok:
+        raise OSError("DPAPI a échoué")
+    try:
+        return ctypes.string_at(sortie.pbData, sortie.cbData)
+    finally:
+        kernel32.LocalFree(ctypes.cast(sortie.pbData, ctypes.c_void_p))
+
+
+def supprimer_ancienne_session():
+    try:
+        os.remove(P.ancienne_session)
+    except OSError:
+        pass
+
+
+def enregistrer_session(coffre):
+    try:
+        charge = json.dumps({
+            "cle": coffre.cle.decode(),
+            "version": coffre.version,
+            "sel": base64.b64encode(coffre.sel).decode() if coffre.sel else None,
+            "base": os.path.abspath(P.db),
+            "expire": time.time() + DUREE_SESSION_HEURES * 3600,
+        }).encode()
+        ecrire_atomique(P.session, _dpapi(charge, True))
+    except Exception:
+        pass
+
+
+def charger_session():
+    """(coffre, expiration) ou (None, None)."""
+    try:
+        with open(P.session, "rb") as f:
+            charge = json.loads(_dpapi(f.read(), False).decode())
+        if charge.get("expire", 0) < time.time() or charge.get("base") != os.path.abspath(P.db):
+            fermer_session()
+            return None, None
+        sel = base64.b64decode(charge["sel"]) if charge.get("sel") else None
+        coffre = Coffre(charge["cle"].encode(), charge["version"], sel)
+        coffre.lire()
+        return coffre, charge["expire"]
+    except Exception:
+        return None, None
+
+
+def fermer_session():
+    try:
+        os.remove(P.session)
+    except OSError:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Import des PDF CMIL
+# ---------------------------------------------------------------------------
+
+def analyser_pdf_cmil(doc, nom_archive):
+    """Extrait les comptes d'un PDF CMIL ouvert avec PyMuPDF."""
+    comptes = []
+    for num_page, page in enumerate(doc):
+        for bloc in page.get_text().split("Compte utilisateur Grand EST"):
+            if not bloc.strip():
+                continue
+            lignes = [l.strip() for l in bloc.split("\n") if l.strip()]
+            if "Compte Élève" in bloc:
+                type_compte = "Élève"
+            elif "Compte Enseignant" in bloc:
+                type_compte = "Enseignant"
+            else:
+                type_compte = "Personnel"
+            classe, nom, login, mdp = "-", "Inconnu", "", ""
+            m = re.search(r"Classe\s*:\s*(.+)", bloc)
+            if m:
+                classe = m.group(1).strip()
+            m = re.search(r"Login ACL\s*:\s*([^\s]+)", bloc)
+            if m:
+                login = m.group(1).strip()
+            m = re.search(r"Mot de passe\s*:\s*(.*)", bloc)
+            if m:
+                brut = m.group(1).strip()
+                mdp = "" if not brut or brut.startswith("Sert à") else brut
+            for i, ligne in enumerate(lignes):
+                if type_compte == "Élève" and "Classe" in ligne and i + 1 < len(lignes):
+                    nom = lignes[i + 1]
+                    break
+                if type_compte != "Élève" and ligne in ("Compte Enseignant", "Compte Personnel",
+                                                        "Compte Personnel rattaché à une collectivité") and i + 1 < len(lignes):
+                    nom = lignes[i + 1]
+                    break
+            if nom == "Vos identifiants de connexion sont :":
+                nom = "Nom introuvable"
+            comptes.append({"nom": nom, "type": type_compte, "classe": classe, "login": login,
+                            "mdp": mdp, "archive": nom_archive, "page": num_page})
+    return comptes
+
+
+NOMS_INVALIDES = ("Inconnu", "Nom introuvable")
+
+
+def comparer_import(existants, nouveaux):
+    """
+    Prépare l'aperçu d'un import CMIL sans rien modifier.
+    Retourne un dict : ajouts, modifs [(ancien, nouveau, [champs])], identiques, ignores,
+    absents (comptes de la base appartenant à un groupe présent dans le PDF mais absents du PDF).
+    Un groupe = (type, classe) : un PDF d'une seule classe ne propose donc que les absents de cette classe.
+    """
+    index = {c["login"]: c for c in existants if c.get("login")}
+    vus, groupes = set(), set()
+    res = {"ajouts": [], "modifs": [], "identiques": 0, "ignores": [], "absents": []}
+    for cpt in nouveaux:
+        if not cpt["login"]:
+            if cpt["nom"] not in NOMS_INVALIDES:
+                res["ignores"].append(cpt["nom"])
+            continue
+        if cpt["login"] in vus:
+            continue
+        vus.add(cpt["login"])
+        groupes.add((cpt["type"], cpt["classe"]))
+        ancien = index.get(cpt["login"])
+        if ancien is None:
+            res["ajouts"].append(cpt)
+            continue
+        champs = [k for k in ("nom", "type", "classe", "mdp")
+                  if (k != "nom" or cpt["nom"] not in NOMS_INVALIDES) and ancien.get(k, "") != cpt.get(k, "")]
+        if champs:
+            res["modifs"].append((ancien, cpt, champs))
+        else:
+            res["identiques"] += 1
+    res["absents"] = [c for c in existants if c.get("login") and c["login"] not in vus
+                      and (c.get("type"), c.get("classe")) in groupes]
+    return res
+
+
+def date_vu(compte):
+    """Date du dernier import CMIL où le compte figurait (champ « vu », sinon date de son archive)."""
+    d = parse_date(compte.get("vu", ""))
+    if d:
+        return d
+    m = re.match(r"^(\d{8})_", compte.get("archive") or "")
+    if m:
+        try:
+            return datetime.strptime(m.group(1), "%Y%m%d")
+        except ValueError:
+            pass
+    return None
+
+
+def debut_annee_scolaire(aujourdhui=None):
+    a = aujourdhui or datetime.now()
+    return datetime(a.year if a.month >= 8 else a.year - 1, 8, 15)
+
+
+def archives_orphelines(comptes):
+    """Archives CMIL qui ne sont plus référencées par aucun compte."""
+    if not os.path.isdir(P.archives):
+        return []
+    utilisees = {c.get("archive") for c in comptes if c.get("archive")}
+    return [os.path.join(P.archives, f) for f in sorted(os.listdir(P.archives))
+            if f.lower().endswith(".pdf") and f not in utilisees]
+
+
+def fusionner_comptes(existants, nouveaux):
+    """Ajoute ou met à jour par login. Retourne (ajouts, mises_a_jour, ignores)."""
+    index = {c["login"]: c for c in existants if c.get("login")}
+    ajouts = maj = 0
+    ignores = []
+    for cpt in nouveaux:
+        if not cpt["login"]:
+            if cpt["nom"] not in NOMS_INVALIDES:
+                ignores.append(cpt["nom"])
+            continue
+        cpt.setdefault("vu", datetime.now().strftime("%d/%m/%Y"))
+        if cpt["login"] in index:
+            ex = index[cpt["login"]]
+            if cpt["nom"] not in NOMS_INVALIDES:
+                ex["nom"] = cpt["nom"]
+            for k in ("type", "mdp", "classe", "archive", "page", "vu"):
+                if k in cpt:
+                    ex[k] = cpt[k]
+            maj += 1
+        else:
+            existants.append(cpt)
+            index[cpt["login"]] = cpt
+            ajouts += 1
+    return ajouts, maj, ignores
+
+
+# ---------------------------------------------------------------------------
+# Historiques, attestations, prêts
+# ---------------------------------------------------------------------------
+
+ENTETE_INTERVENTIONS = ["Date", "Type d'intervention", "Utilisateur", "Classe", "Commentaire"]
+ENTETE_IMPORTS = ["Date d'import", "Fichier d'origine", "Archive générée", "Comptes ajoutés", "Mises à jour"]
+ENTETE_PRETS = ["ID", "Date_Pret", "Emprunteur", "Materiel", "Statut", "Date_Retour", "Commentaire", "Retour_Prevu"]
+ENTETE_INVENTAIRE = ["ID", "Materiel", "Quantite", "Note"]
+SEUIL_RELANCE_JOURS = 7
+ENTETE_JOURNAL = ["Date", "Poste", "Utilisateur Windows", "Action", "Comptes"]
+
+
+def journaliser(action, comptes=()):
+    """Trace un accès aux identifiants (affichage, copie, impression, export, suppression). Ne bloque jamais."""
+    noms = [c.get("nom", "") if isinstance(c, dict) else str(c) for c in comptes]
+    detail = ", ".join(noms) if len(noms) <= 5 else f"{', '.join(noms[:5])} et {nb(len(noms) - 5, 'autre')}"
+    try:
+        ajouter_ligne_csv(P.journal, ENTETE_JOURNAL,
+                          [datetime.now().strftime("%d/%m/%Y %H:%M:%S"), os.environ.get("COMPUTERNAME", ""),
+                           os.environ.get("USERNAME", ""), action, detail])
+    except OSError:
+        pass
+
+
+def journal():
+    return [l[:5] for l in lire_csv(P.journal) if len(l) >= 5]
+
+
+def interventions():
+    res = []
+    for l in lire_csv(P.hist_interventions):
+        if len(l) >= 5:
+            res.append({"date": l[0], "type": l[1], "utilisateur": l[2], "classe": l[3], "commentaire": l[4]})
+    return res
+
+
+def enregistrer_intervention(type_doc, nom, classe, motif):
+    ajouter_ligne_csv(P.hist_interventions, ENTETE_INTERVENTIONS,
+                      [datetime.now().strftime("%d/%m/%Y %H:%M"), type_doc, nom, classe, motif])
+
+
+def imports():
+    return [l[:5] for l in lire_csv(P.hist_imports) if len(l) >= 5]
+
+
+def enregistrer_import(fichier, archive, ajouts, maj):
+    ajouter_ligne_csv(P.hist_imports, ENTETE_IMPORTS,
+                      [datetime.now().strftime("%d/%m/%Y %H:%M:%S"), fichier, archive, str(ajouts), str(maj)])
+
+
+def attestations(nom=None):
+    """Attestations PDF, les plus récentes d'abord (filtrées par nom exact si donné)."""
+    if not os.path.isdir(P.attestations):
+        return []
+    motif = None
+    if nom:
+        motif = re.compile(r"^Reset_" + re.escape(nom_fichier_sur(nom)) + r"_\d{8}_\d{4,6}\.pdf$", re.IGNORECASE)
+    fichiers = []
+    for f in os.listdir(P.attestations):
+        if f.lower().endswith(".pdf") and (motif is None or motif.match(f)):
+            chemin = os.path.join(P.attestations, f)
+            fichiers.append((os.path.getmtime(chemin), f, chemin))
+    return [{"nom": f, "chemin": c, "date": datetime.fromtimestamp(t)} for t, f, c in sorted(fichiers, reverse=True)]
+
+
+def prets():
+    res = []
+    for l in lire_csv(P.prets):
+        if len(l) < 6:
+            continue
+        res.append({"id": l[0], "date": l[1], "emprunteur": l[2], "materiel": l[3], "statut": l[4],
+                    "retour": l[5], "commentaire": l[6] if len(l) > 6 else "",
+                    "prevu": l[7] if len(l) > 7 else ""})
+    return res
+
+
+def ajouter_pret(emprunteur, materiel, commentaire, prevu=""):
+    id_pret = datetime.now().strftime("%Y%m%d%H%M%S%f")
+    ajouter_ligne_csv(P.prets, ENTETE_PRETS,
+                      [id_pret, datetime.now().strftime("%d/%m/%Y"), emprunteur, materiel, "En cours", "", commentaire, prevu])
+    return id_pret
+
+
+def etat_pret(p, maintenant=None):
+    """
+    (jours_sorti, retard) pour un prêt en cours. retard vaut :
+    "depasse" si la date de retour prévue est passée, "long" si aucune date n'est prévue et que le prêt
+    dure depuis plus de SEUIL_RELANCE_JOURS, sinon "".
+    """
+    maintenant = maintenant or datetime.now()
+    d = parse_date(p["date"])
+    jours = (maintenant - d).days if d else 0
+    prevu = parse_date(p.get("prevu", ""))
+    if prevu:
+        return jours, "depasse" if maintenant.date() > prevu.date() else ""
+    return jours, "long" if jours > SEUIL_RELANCE_JOURS else ""
+
+
+# ---- Inventaire du matériel prêtable (quantités) ----
+
+def inventaire():
+    res = []
+    for l in lire_csv(P.inventaire):
+        if len(l) >= 3:
+            try:
+                qte = max(0, int(l[2]))
+            except ValueError:
+                qte = 0
+            res.append({"id": l[0], "materiel": l[1], "quantite": qte, "note": l[3] if len(l) > 3 else ""})
+    return res
+
+
+def enregistrer_inventaire(articles):
+    ecrire_csv(P.inventaire, ENTETE_INVENTAIRE,
+               [[a["id"], a["materiel"], str(a["quantite"]), a.get("note", "")] for a in articles])
+
+
+def disponibilites(articles=None, liste_prets=None):
+    """{materiel normalisé: (article, sortis, disponibles)} : sortis = prêts en cours portant ce nom."""
+    articles = inventaire() if articles is None else articles
+    liste_prets = prets() if liste_prets is None else liste_prets
+    sortis = {}
+    for p in liste_prets:
+        if p["statut"] == "En cours":
+            k = normaliser_nom(p["materiel"])
+            sortis[k] = sortis.get(k, 0) + 1
+    res = {}
+    for a in articles:
+        k = normaliser_nom(a["materiel"])
+        n = sortis.get(k, 0)
+        res[k] = (a, n, max(0, a["quantite"] - n))
+    return res
+
+
+def marquer_rendu(id_pret):
+    lignes = lire_csv(P.prets)
+    for l in lignes:
+        if l and l[0] == id_pret:
+            while len(l) < len(ENTETE_PRETS):
+                l.append("")
+            l[4] = "Rendu"
+            l[5] = datetime.now().strftime("%d/%m/%Y")
+    ecrire_csv(P.prets, ENTETE_PRETS, lignes)

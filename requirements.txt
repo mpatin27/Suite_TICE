@@ -1,0 +1,8 @@
+PyQt5==5.15.11
+PyQtWebEngine==5.15.7
+cryptography==50.0.1
+PyMuPDF==1.28.2
+psutil==7.2.2
+WMI==1.5.1
+pywin32==312
+pyinstaller==6.22.3

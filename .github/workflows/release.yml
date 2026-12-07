@@ -1,0 +1,56 @@
+name: Publication
+
+# Pousser une étiquette de version (git tag v5.2 && git push origin v5.2) compile l'application,
+# génère l'installateur et le publie dans les Releases GitHub. L'application installée le détecte
+# ensuite au démarrage et propose la mise à jour.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  publication:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Dépendances
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest
+
+      - name: Vérifier que l'étiquette correspond à suite/core.py
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $code = python -c "import sys; sys.path.insert(0, '.'); from suite import core; print(core.VERSION)"
+          if ($code -ne $version) { throw "Étiquette v$version, mais VERSION = $code dans suite/core.py" }
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Tests
+        run: python -m pytest tests -q
+
+      - name: Compilation (PyInstaller)
+        run: python -m PyInstaller Suite_TICE.spec --noconfirm --clean --distpath Setup_exe/dist --workpath build
+
+      - name: Installateur (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}", "$env:ProgramFiles" -Recurse -Filter ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          & $iscc.FullName "/DAppVersion=$env:VERSION" Setup_exe/script_setup.iss
+          if ($LASTEXITCODE -ne 0) { throw "Échec d'Inno Setup" }
+
+      - name: Publication de la version
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Suite TICE ${{ env.VERSION }}
+          files: Setup_exe/Sortie_Setup/Setup_Suite_TICE_v${{ env.VERSION }}.exe
+          generate_release_notes: true

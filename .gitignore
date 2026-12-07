@@ -1,0 +1,29 @@
+# Sorties de compilation
+build/
+dist/
+*/build/
+*/dist/
+Setup_exe/dist/
+Setup_exe/Sortie_Setup/
+__pycache__/
+*.pyc
+
+# Environnements virtuels
+.venv/
+venv/
+
+# Données réelles : ne jamais versionner (identifiants, fiches CMIL, historiques)
+donnees_dev/
+*.enc
+Archives_CMIL/
+Attestations_Reset/
+Bons_de_Pret/
+Sauvegardes_Base/
+historique_*.csv
+prets_materiel.csv
+inventaire_materiel.csv
+journal_acces.csv
+Rapports_Diagnostic/
+config_lobby.json
+!Setup_exe/config_lobby.json
+.pytest_cache/
