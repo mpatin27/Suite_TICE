@@ -10,7 +10,8 @@ from .widgets import DialogueBase, bouton, libelle, erreur
 
 class DialogueMaj(DialogueBase):
     def __init__(self, parent, info):
-        super().__init__(parent, f"Suite TICE {info['version']} est disponible", "rafraichir", T.VERT, 560)
+        titre = f"Suite TICE {info['version']} est disponible" + (" (préversion)" if info.get("preversion") else "")
+        super().__init__(parent, titre, "rafraichir", T.VERT, 560)
         self.info = info
         self.fil = None
         taille = f" Téléchargement : {info['taille'] / 1024 ** 2:.0f} Mo." if info.get("taille") else ""
@@ -30,14 +31,21 @@ class DialogueMaj(DialogueBase):
         self.etat.setWordWrap(True)
         self.zone.addWidget(self.etat)
 
-        if info.get("page"):
+        if core.est_portable():
+            self.etat.setText("Version portable : téléchargez le zip depuis GitHub et remplacez le dossier, "
+                              "en gardant le sous-dossier « Donnees » et reglages.ini.")
+        if info.get("page") and not core.est_portable():
             b_page = bouton("Voir sur GitHub", "lien_externe", "fantome")
             b_page.clicked.connect(lambda: webbrowser.open(info["page"]))
             self.boutons.insertWidget(0, b_page)
         self.b_plus_tard = bouton("Plus tard", variant="secondaire")
         self.b_plus_tard.clicked.connect(self.reject)
-        self.b_installer = bouton("Installer la mise à jour", "importer", "primaire")
-        self.b_installer.clicked.connect(self.telecharger)
+        if core.est_portable():
+            self.b_installer = bouton("Ouvrir la page GitHub", "lien_externe", "primaire")
+            self.b_installer.clicked.connect(lambda: (webbrowser.open(info.get("page", "")), self.accept()))
+        else:
+            self.b_installer = bouton("Installer la mise à jour", "importer", "primaire")
+            self.b_installer.clicked.connect(self.telecharger)
         self.boutons.addWidget(self.b_plus_tard)
         self.boutons.addWidget(self.b_installer)
 

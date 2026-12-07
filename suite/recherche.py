@@ -75,6 +75,10 @@ class PaletteRecherche(QDialog):
         self.champ.installEventFilter(self)
         self._prets = core.prets()
         self._attest = core.attestations()[:200]
+        try:
+            self._tickets = [t for t in core.tickets() if t["statut"] != "Résolu"]
+        except OSError:
+            self._tickets = []
         self.remplir()
 
     # ------------------------------------------------------------------
@@ -129,9 +133,14 @@ class PaletteRecherche(QDialog):
              lambda: (f.aller("prets"), f.p_prets.emprunteur.setFocus())),
             ("pret", mod["prets"]["couleur"], "Inventaire du matériel", "Prêts de matériel",
              lambda: (f.aller("prets"), f.p_prets.onglets.selectionner(2), f.p_prets._changer_onglet(2))),
+            ("code_barres", mod["prets"]["couleur"], "Imprimer les étiquettes", "Code-barres de l'inventaire",
+             lambda: (f.aller("prets"), f.p_prets.etiquettes(None))),
+            ("outil", mod["interventions"]["couleur"], "Nouvelle intervention", "Interventions",
+             lambda: (f.aller("interventions"), f.p_interventions.nouveau())),
             ("diagnostic", mod["diagnostic"]["couleur"], "Diagnostic PC", "Matériel et réseau du poste", lambda: f.aller("diagnostic")),
             ("activite", mod["acl"]["couleur"], "Statistiques", "Bilan de l'activité", lambda: f.aller("statistiques")),
             ("portail", mod["portail"]["couleur"], "Portail interventions", "Ouvre le navigateur", f.ouvrir_portail),
+            ("clavier", T.TEXTE_DOUX, "Raccourcis clavier", "Aide (F1)", f.aide_raccourcis),
             ("parametres", T.TEXTE_DOUX, "Paramètres", "Données, portail, sécurité, apparence", lambda: f.aller("parametres")),
         ]
         if f.service.est_deverrouillee():
@@ -156,13 +165,22 @@ class PaletteRecherche(QDialog):
         # Prêts en cours
         if q:
             prets = [p for p in self._prets if p["statut"] == "En cours"
-                     and q in core.normaliser_nom(f"{p['emprunteur']} {p['materiel']}")]
+                     and q in core.normaliser_nom(f"{p['emprunteur']} {p['materiel']} {p.get('exemplaire', '')}")]
             if prets:
                 self._titre("Prêts en cours")
                 for p in prets[:MAX_PAR_GROUPE]:
-                    self._ajouter("pret", T.MODULES["prets"]["couleur"], p["emprunteur"], f"{p['materiel']}, depuis le {p['date']}",
+                    mat = p["materiel"] + (f" ({p['exemplaire']})" if p.get("exemplaire") else "")
+                    self._ajouter("pret", T.MODULES["prets"]["couleur"], p["emprunteur"], f"{mat}, depuis le {p['date']}",
                                   lambda t=p["emprunteur"]: (f.aller("prets"), f.p_prets.onglets.selectionner(0),
                                                              f.p_prets._changer_onglet(0), f.p_prets.recherche.setText(t)))
+            tickets = [t for t in self._tickets if q in core.normaliser_nom(f"{t['lieu']} {t['demandeur']} {t['probleme']}")]
+            if tickets:
+                self._titre("Interventions ouvertes")
+                for t in tickets[:4]:
+                    self._ajouter("outil", T.MODULES["interventions"]["couleur"], t["lieu"] or t["demandeur"] or "Intervention",
+                                  t["probleme"].replace("
+", " ")[:70],
+                                  lambda x=t: (f.aller("interventions"), f.p_interventions.editer(x)))
             attest = [a for a in self._attest if q.replace(" ", "_") in core.normaliser_nom(a["nom"]).replace(" ", "_")]
             if attest:
                 self._titre("Attestations")

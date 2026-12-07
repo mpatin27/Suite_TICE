@@ -41,7 +41,13 @@ class ServiceBase(QObject):
 
     def deverrouiller(self, pin):
         """Lève InvalidToken si le PIN est faux. Migre une base au format v1."""
-        coffre = core.Coffre.depuis_pin(pin)
+        try:
+            coffre = core.Coffre.depuis_pin(pin)
+        except core.InvalidToken:
+            core.echec_pin()
+            core.journaliser("Code PIN incorrect")
+            raise
+        core.reussite_pin()
         info = {}
         if coffre.version == 1:
             comptes = coffre.lire()
@@ -100,8 +106,23 @@ class ServiceBase(QObject):
             return avant - len(comptes)
         return self._modifier(op)
 
+    def restaurer(self, anciens):
+        """Annulation d'une suppression : remet les comptes qui ne sont pas revenus entre-temps."""
+        def op(comptes):
+            presents = {c.get("login") for c in comptes}
+            remis = [dict(c) for c in anciens if c.get("login") not in presents]
+            comptes.extend(remis)
+            return len(remis)
+        return self._modifier(op)
+
     def changer_pin(self, actuel, nouveau):
-        core.Coffre.depuis_pin(actuel)  # vérifie l'actuel (InvalidToken sinon)
+        try:
+            core.Coffre.depuis_pin(actuel)  # vérifie l'actuel (InvalidToken sinon)
+        except core.InvalidToken:
+            core.echec_pin()
+            core.journaliser("Code PIN incorrect (changement de PIN)")
+            raise
+        core.reussite_pin()
         comptes = self.coffre.lire()
         coffre = core.Coffre.nouveau(nouveau)
         coffre.ecrire(comptes)

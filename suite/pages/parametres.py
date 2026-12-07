@@ -4,7 +4,7 @@ import webbrowser
 from datetime import datetime
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QFileDialog, QScrollArea, QFrame
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QFileDialog, QScrollArea, QFrame, QCheckBox
 
 from .. import core, theme as T
 from PyQt5.QtWidgets import QTableWidget, QTableWidgetItem
@@ -116,6 +116,10 @@ class PageParametres(QWidget):
         b_journal.clicked.connect(lambda: DialogueJournal(self).exec_())
         h.addWidget(b_journal)
         c.corps.addLayout(h)
+        self.c_verrou_win = QCheckBox("Verrouiller la base quand la session Windows est verrouillée (Win+L)")
+        self.c_verrou_win.setChecked(bool(core.charger_config().get("verrou_windows", True)))
+        self.c_verrou_win.toggled.connect(lambda v: self._option("verrou_windows", v))
+        c.corps.addWidget(self.c_verrou_win)
         colonne.addWidget(c)
 
         # Apparence
@@ -137,7 +141,7 @@ class PageParametres(QWidget):
 
         # À propos
         c = Carte("À propos", None, "info", T.TEXTE_DOUX)
-        a = QLabel(f"Suite TICE, version {core.VERSION}<br>Développée par le service informatique du Lycée François 1er.")
+        a = QLabel(f"Suite TICE, version {core.VERSION}{' (portable)' if core.est_portable() else ''}<br>Développée par le service informatique du Lycée François 1er.")
         a.setObjectName("SousTitrePage")
         c.corps.addWidget(a)
         h = QHBoxLayout()
@@ -145,8 +149,19 @@ class PageParametres(QWidget):
         b_maj.setToolTip("Compare avec la dernière version publiée sur GitHub")
         b_maj.clicked.connect(lambda: self.fenetre.verifier_maj(manuel=True))
         h.addWidget(b_maj)
+        b_aide = bouton("Raccourcis clavier", "clavier", "fantome", raccourci="F1")
+        b_aide.clicked.connect(self.fenetre.aide_raccourcis)
+        h.addWidget(b_aide)
         h.addStretch()
         c.corps.addLayout(h)
+        self.c_beta = QCheckBox("Recevoir aussi les préversions (pour tester une version avant de la déployer partout)")
+        self.c_beta.setChecked(core.charger_config().get("canal") == "beta")
+        self.c_beta.toggled.connect(lambda v: self._option("canal", "beta" if v else "stable"))
+        c.corps.addWidget(self.c_beta)
+        if core.est_portable():
+            p = QLabel("Version portable : les mises à jour se téléchargent depuis la page GitHub.")
+            p.setObjectName("Discret")
+            c.corps.addWidget(p)
         colonne.addWidget(c)
 
         cadre = QHBoxLayout()
@@ -175,6 +190,15 @@ class PageParametres(QWidget):
         self.lbl_secu.setText(texte)
         self.b_pin.setEnabled(ouverte)
         self.b_verrou.setEnabled(ouverte)
+
+    def _option(self, cle, valeur):
+        cfg = core.charger_config()
+        cfg[cle] = valeur
+        try:
+            core.sauvegarder_config(cfg)
+            toast(self, "Réglage enregistré")
+        except OSError as e:
+            erreur(self, "Enregistrement impossible", str(e))
 
     def changer_theme(self, i):
         cfg = core.charger_config()
@@ -247,6 +271,10 @@ class PageParametres(QWidget):
         toast(self, "Retour au dossier par défaut")
 
     def changer_pin(self):
+        reste = core.attente_pin()
+        if reste:
+            erreur(self, "Trop d'erreurs de code PIN", f"Réessayez dans {reste // 60} min {reste % 60:02d} s.")
+            return
         d = DialoguePin(self)
         if not d.exec_():
             return

@@ -1,0 +1,39 @@
+name: Signature Azure Artifact Signing
+description: >
+  Signe les .exe d'un dossier avec Azure Artifact Signing (ex-Trusted Signing).
+  Action locale : elle n'est téléchargée et exécutée que si la variable du dépôt SIGNATURE_AZURE vaut « oui ».
+inputs:
+  dossier:
+    description: Dossier contenant les .exe à signer
+    required: true
+  tenant-id:
+    required: true
+  client-id:
+    required: true
+  client-secret:
+    required: true
+  endpoint:
+    description: Point de terminaison de la région du compte, ex. https://weu.codesigning.azure.net/
+    required: true
+  compte:
+    description: Nom du compte Artifact Signing
+    required: true
+  profil:
+    description: Nom du profil de certificat
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: azure/artifact-signing-action@v2
+      with:
+        azure-tenant-id: ${{ inputs.tenant-id }}
+        azure-client-id: ${{ inputs.client-id }}
+        azure-client-secret: ${{ inputs.client-secret }}
+        endpoint: ${{ inputs.endpoint }}
+        signing-account-name: ${{ inputs.compte }}
+        certificate-profile-name: ${{ inputs.profil }}
+        files-folder: ${{ inputs.dossier }}
+        files-folder-filter: exe
+        file-digest: SHA256
+        timestamp-rfc3161: http://timestamp.acs.microsoft.com
+        timestamp-digest: SHA256

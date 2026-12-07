@@ -3,6 +3,7 @@ import os
 import sys
 import time
 import ctypes
+import ctypes.wintypes
 import webbrowser
 from datetime import datetime
 
@@ -11,7 +12,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "suite"
 
-from PyQt5.QtCore import Qt, QTimer, QSize, QCoreApplication, QSettings
+from PyQt5.QtCore import Qt, QTimer, QSize, QCoreApplication
 from PyQt5.QtGui import QIcon, QFont, QKeySequence
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QHBoxLayout, QVBoxLayout, QLabel,
                              QStackedWidget, QButtonGroup, QShortcut)
@@ -25,6 +26,10 @@ from suite import core, theme as T, icons  # noqa: E402
 T.appliquer(core.charger_config().get("theme", "clair"))
 from suite.widgets import bouton, PastilleIcone, EcranVerrou, toast  # noqa: E402
 from suite.service import ServiceBase  # noqa: E402
+from suite.reglages import reglages  # noqa: E402
+
+WM_WTSSESSION_CHANGE = 0x02B1
+WTS_SESSION_LOCK = 0x7
 
 
 class PageProtegee(QStackedWidget):
@@ -63,6 +68,7 @@ class FenetrePrincipale(QMainWindow):
         ("attestations", "Attestations", "attestation"),
         ("prets", "Prêts de matériel", "pret"),
         ("diagnostic", "Diagnostic PC", "diagnostic"),
+        ("interventions", "Interventions", "outil"),
         ("statistiques", "Statistiques", "activite"),
     ]
 
@@ -72,13 +78,15 @@ class FenetrePrincipale(QMainWindow):
         self.setMinimumSize(1180, 720)
         self.resize(1360, 840)
         # Taille, position et état (agrandie ou non) de la dernière fermeture, propres à ce poste
-        self.reglages = QSettings("Suite_TICE", "Suite_TICE")
+        self.reglages = reglages()
         geometrie = self.reglages.value("fenetre/geometrie")
         if geometrie is not None:
             self.restoreGeometry(geometrie)
         ico = core.ressource("icone.ico")
         if os.path.exists(ico):
             self.setWindowIcon(QIcon(ico))
+        self.setAcceptDrops(True)
+        self._notif_session = False
 
         self.service = ServiceBase()
         core.purger_impressions()
@@ -103,6 +111,7 @@ class FenetrePrincipale(QMainWindow):
         from suite.pages.diagnostic import PageDiagnostic
         from suite.pages.parametres import PageParametres
         from suite.pages.statistiques import PageStatistiques
+        from suite.pages.interventions import PageInterventions
 
         self.p_accueil = PageAccueil(self)
         self.p_acl = PageACL(self)
@@ -112,6 +121,7 @@ class FenetrePrincipale(QMainWindow):
         self.p_diagnostic = PageDiagnostic(self)
         self.p_parametres = PageParametres(self)
         self.p_statistiques = PageStatistiques(self)
+        self.p_interventions = PageInterventions(self)
 
         self.pages = {
             "accueil": self.p_accueil,
@@ -124,6 +134,7 @@ class FenetrePrincipale(QMainWindow):
             "diagnostic": self.p_diagnostic,
             "parametres": self.p_parametres,
             "statistiques": self.p_statistiques,
+            "interventions": self.p_interventions,
         }
         for p in self.pages.values():
             self.pile.addWidget(p)
@@ -138,8 +149,15 @@ class FenetrePrincipale(QMainWindow):
 
         for i, (cle, _l, _i) in enumerate(self.NAV):
             QShortcut(QKeySequence(f"Ctrl+{i + 1}"), self).activated.connect(lambda c=cle: self.aller(c))
-        QShortcut(QKeySequence("Ctrl+K"), self).activated.connect(self.rechercher)
-        self.aller("accueil")
+        for touches, action in (("Ctrl+K", self.rechercher), ("Ctrl+L", self._action_session),
+                                ("Ctrl+N", lambda: self._vers_page("nouveau")),
+                                ("Ctrl+F", lambda: self._vers_page("focus_recherche")),
+                                ("Ctrl+P", lambda: self._vers_page("imprimer")),
+                                ("F5", self.actualiser_page), ("F1", self.aide_raccourcis),
+                                ("Ctrl+,", lambda: self.aller("parametres"))):
+            QShortcut(QKeySequence(touches), self).activated.connect(action)
+        derniere = str(self.reglages.value("fenetre/page") or "accueil")
+        self.aller(derniere if derniere in self.pages else "accueil")
         if core.est_compile():
             QTimer.singleShot(5000, self.verifier_maj)
 
@@ -167,6 +185,70 @@ class FenetrePrincipale(QMainWindow):
     def rechercher(self):
         from suite.recherche import PaletteRecherche
         PaletteRecherche(self).exec_()
+
+    def aide_raccourcis(self):
+        from suite.aide import DialogueRaccourcis
+        DialogueRaccourcis(self).exec_()
+
+    # ---- page affichée ----
+    def page_active(self):
+        """Page réellement affichée (None si c'est l'écran de verrouillage)."""
+        w = self.pile.currentWidget()
+        if isinstance(w, PageProtegee):
+            return w.page if self.service.est_deverrouillee() else None
+        return w
+
+    def _vers_page(self, methode):
+        p = self.page_active()
+        if p is not None and hasattr(p, methode):
+            getattr(p, methode)()
+
+    def actualiser_page(self):
+        w = self.pile.currentWidget()
+        methode = getattr(w, "actualiser_tout", None) or getattr(w, "actualiser", None)
+        if methode:
+            methode()
+            toast(self, "Page actualisée", "info")
+
+    # ---- douchette ----
+    def code_scanne(self, code):
+        self.aller("prets")
+        self.p_prets.scanner(code)
+
+    # ---- glisser-déposer d'un PDF CMIL n'importe où dans la fenêtre ----
+    def dragEnterEvent(self, e):
+        from suite.pages.acl import PageACL
+        if PageACL.pdf_glisse(e):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        from suite.pages.acl import PageACL
+        fichier = PageACL.pdf_glisse(e)
+        if fichier:
+            e.acceptProposedAction()
+            self.aller("acl")
+            QTimer.singleShot(0, lambda: self.p_acl.importer_pdf(fichier))
+
+    # ---- verrouillage de la session Windows (Win+L) ----
+    def showEvent(self, e):
+        super().showEvent(e)
+        if not self._notif_session:
+            try:
+                self._notif_session = bool(ctypes.windll.wtsapi32.WTSRegisterSessionNotification(int(self.winId()), 0))
+            except (AttributeError, OSError):
+                pass
+
+    def nativeEvent(self, type_evenement, message):
+        if type_evenement == b"windows_generic_MSG":
+            msg = ctypes.wintypes.MSG.from_address(int(message))
+            if msg.message == WM_WTSSESSION_CHANGE and msg.wParam == WTS_SESSION_LOCK:
+                QTimer.singleShot(0, self._session_windows_verrouillee)
+        return super().nativeEvent(type_evenement, message)
+
+    def _session_windows_verrouillee(self):
+        if self.service.est_deverrouillee() and core.charger_config().get("verrou_windows", True):
+            self.service.verrouiller()
+            core.journaliser("Base verrouillée (session Windows verrouillée)")
 
     def eventFilter(self, obj, ev):
         if obj is getattr(self, "btn_recherche", None) and ev.type() == ev.Resize:
@@ -198,7 +280,7 @@ class FenetrePrincipale(QMainWindow):
         txt.addWidget(s)
         marque.addLayout(txt, 1)
         lay.addLayout(marque)
-        lay.addSpacing(20)
+        lay.addSpacing(14)
         self.btn_recherche = bouton("Rechercher", "recherche", "nav", couleur_icone="#8d9aa5")
         self.btn_recherche.setObjectName("BoutonRecherche")
         self.btn_recherche.setIconSize(QSize(16, 16))
@@ -209,7 +291,7 @@ class FenetrePrincipale(QMainWindow):
         self._lbl_raccourci.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.btn_recherche.installEventFilter(self)
         lay.addWidget(self.btn_recherche)
-        lay.addSpacing(16)
+        lay.addSpacing(10)
 
         self.groupe_nav = QButtonGroup(self)
         self.groupe_nav.setExclusive(True)
@@ -218,13 +300,13 @@ class FenetrePrincipale(QMainWindow):
             b = self._bouton_nav(cle, libelle_nav, icone, f"Ctrl+{i + 1}")
             lay.addWidget(b)
             if cle == "accueil":
-                lay.addSpacing(14)
+                lay.addSpacing(8)
                 sec = QLabel("Outils")
                 sec.setObjectName("SidebarSection")
                 lay.addWidget(sec)
                 lay.addSpacing(4)
 
-        lay.addSpacing(14)
+        lay.addSpacing(8)
         self.btn_portail = bouton("  Portail interventions", "lien_externe", "nav", couleur_icone="#8d9aa5")
         self.btn_portail.setIconSize(QSize(18, 18))
         self.btn_portail.setToolTip("Ouvre le registre web des interventions dans le navigateur")
@@ -287,6 +369,7 @@ class FenetrePrincipale(QMainWindow):
         page = self.pages[cle]
         self.boutons_nav[cle].setChecked(True)
         self.pile.setCurrentWidget(page)
+        self.reglages.setValue("fenetre/page", cle)
         if hasattr(page, "actualiser"):
             page.actualiser()
 
@@ -334,9 +417,17 @@ class FenetrePrincipale(QMainWindow):
 
     def closeEvent(self, event):
         self.reglages.setValue("fenetre/geometrie", self.saveGeometry())
+        if self._notif_session:
+            try:
+                ctypes.windll.wtsapi32.WTSUnRegisterSessionNotification(int(self.winId()))
+            except (AttributeError, OSError):
+                pass
         super().closeEvent(event)
 
     def _verifier_expiration(self):
+        self._tours = getattr(self, "_tours", 0) + 1
+        if self._tours % 120 == 0:  # toutes les heures : CSV et PDF temporaires de plus de 12 h
+            core.purger_impressions()
         if self.service.est_deverrouillee() and self.service.expiration and time.time() > self.service.expiration:
             self.service.verrouiller()
             toast(self, "Session expirée : base verrouillée", "info")
@@ -358,8 +449,14 @@ def main():
     from suite.barre_titre import FiltreBarresTitre
     filtre = FiltreBarresTitre(app)
     app.installEventFilter(filtre)
+    from suite.douchette import LecteurCodes
+    lecteur = LecteurCodes(app)
+    app.installEventFilter(lecteur)
     fen = FenetrePrincipale()
+    lecteur.code.connect(fen.code_scanne)
     fen.show()
+    from suite.assistant import lancer_si_besoin
+    QTimer.singleShot(300, lambda: lancer_si_besoin(fen))
     sys.exit(app.exec_())
 
 

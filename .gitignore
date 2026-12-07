@@ -23,7 +23,11 @@ historique_*.csv
 prets_materiel.csv
 inventaire_materiel.csv
 journal_acces.csv
+suivi_interventions.csv
+reglages.ini
+Donnees/
 Rapports_Diagnostic/
 config_lobby.json
 !Setup_exe/config_lobby.json
 .pytest_cache/
+notes_version.md

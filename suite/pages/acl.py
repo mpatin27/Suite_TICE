@@ -13,7 +13,14 @@ from .. import core, theme as T, icons, pdf
 from ..pdf import fitz
 from .acl_import import DialogueImport, DialogueNettoyage
 from ..widgets import (Carte, EnTetePage, Segments, ChampRecherche, bouton, libelle, configurer_table, toast,
-                       confirmer, erreur, information, copier_temporairement, DialogueBase, EtatVide, separateur)
+                       confirmer, erreur, information, copier_temporairement, DialogueBase, EtatVide, separateur,
+                       toast_annulable)
+
+
+def style_menu():
+    return (f"QMenu {{ background: {T.SURFACE_HAUTE}; border: 1px solid {T.BORDURE}; border-radius: 8px; padding: 6px; }}"
+            f"QMenu::item {{ padding: 8px 18px 8px 10px; border-radius: 6px; }}"
+            f"QMenu::item:selected {{ background: {T.BLEU_DOUX}; color: {T.TEXTE}; }}")
 
 TYPES = ["Tous", "Élève", "Enseignant", "Personnel"]
 COULEUR_TYPE = {"Élève": T.BLEU, "Enseignant": T.VIOLET, "Personnel": T.ORANGE}
@@ -97,16 +104,18 @@ class DialogueAide(DialogueBase):
         ("Ctrl + C", "Copier les identifiants sélectionnés"),
         ("Ctrl + P", "Imprimer la sélection"),
         ("Ctrl + E", "Exporter la sélection en PDF"),
+        ("Ctrl + Maj + E", "Ouvrir la sélection en CSV (fichier temporaire)"),
         ("Ctrl + D", "Ouvrir la fiche utilisateur"),
         ("Entrée", "Afficher en plein écran"),
-        ("Suppr", "Supprimer les comptes sélectionnés"),
+        ("Suppr", "Supprimer les comptes sélectionnés (annulable quelques secondes)"),
     ]
 
     def __init__(self, parent):
         super().__init__(parent, "Aide de la Base ACL", "aide", T.BLEU, 520)
         intro = QLabel("Cliquez sur un compte, ou utilisez Ctrl et Maj pour en sélectionner plusieurs. "
                        "Un clic sur un titre de colonne trie le tableau. Pour chercher plusieurs personnes "
-                       "à la fois, séparez les termes par un point-virgule.")
+                       "à la fois, séparez les termes par un point-virgule. Un PDF CMIL peut aussi être "
+                       "glissé directement sur la fenêtre pour l'importer.")
         intro.setWordWrap(True)
         intro.setObjectName("SousTitrePage")
         self.zone.addWidget(intro)
@@ -133,6 +142,7 @@ class PageACL(QWidget):
         self.fenetre = fenetre
         self.service = fenetre.service
         self.setObjectName("Page")
+        self.setAcceptDrops(True)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(36, 30, 36, 28)
@@ -164,7 +174,8 @@ class PageACL(QWidget):
         corps.setSpacing(20)
         colonne = QVBoxLayout()
         colonne.setSpacing(8)
-        self.table = configurer_table(QTableWidget(), ["Nom Prénom", "Type", "Classe", "Login ACL", "Mot de passe"], etirer=(0, 4))
+        self.table = configurer_table(QTableWidget(), ["Nom Prénom", "Type", "Classe", "Login ACL", "Mot de passe"],
+                                      etirer=(0, 4), cle="acl")
         self.table.setSelectionMode(QTableWidget.ExtendedSelection)
         self.table.setSortingEnabled(True)
         self.table.itemSelectionChanged.connect(self.maj_selection)
@@ -183,10 +194,9 @@ class PageACL(QWidget):
         self.minuteur.setSingleShot(True)
         self.minuteur.timeout.connect(self.filtrer)
 
-        QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(lambda: (self.recherche.setFocus(), self.recherche.selectAll()))
         QShortcut(QKeySequence("Ctrl+I"), self).activated.connect(self.importer_pdf)
-        QShortcut(QKeySequence("Ctrl+P"), self).activated.connect(lambda: self.menu_formats("print"))
         QShortcut(QKeySequence("Ctrl+E"), self).activated.connect(lambda: self.menu_formats("export"))
+        QShortcut(QKeySequence("Ctrl+Shift+E"), self).activated.connect(lambda: self.exporter_csv(False))
         QShortcut(QKeySequence("Ctrl+D"), self).activated.connect(self.ouvrir_fiche)
         # Limités au tableau : Ctrl+C / Ctrl+A restent normaux dans la recherche
         QShortcut(QKeySequence("Ctrl+C"), self.table, context=Qt.WidgetShortcut).activated.connect(self.copier)
@@ -247,7 +257,8 @@ class PageACL(QWidget):
         carte_ed.corps.addWidget(separateur())
         bcsv = bouton("Exporter en CSV", "csv", "fantome")
         bcsv.setStyleSheet("text-align: left; padding-left: 4px;")
-        bcsv.clicked.connect(lambda: self.exporter_csv(False))
+        bcsv.setToolTip("Ouvre un fichier temporaire, supprimé au bout de 12 h")
+        bcsv.clicked.connect(lambda: self.menu_csv(False, bcsv))
         self.actions_sel.append(bcsv)
         carte_ed.corps.addWidget(bcsv)
         v.addWidget(carte_ed)
@@ -255,8 +266,8 @@ class PageACL(QWidget):
         carte_adm = Carte("Administration", None, "bouclier", T.TEXTE_DOUX, espacement=8)
         bsauv = bouton("Sauvegarde CSV complète", "base", "secondaire")
         bsauv.setStyleSheet("text-align: left; padding-left: 12px;")
-        bsauv.setToolTip("Exporte toute la base en clair : à conserver en lieu sûr")
-        bsauv.clicked.connect(lambda: self.exporter_csv(True))
+        bsauv.setToolTip("Toute la base en clair : fichier temporaire, ou copie à conserver en lieu sûr")
+        bsauv.clicked.connect(lambda: self.menu_csv(True, bsauv))
         carte_adm.corps.addWidget(bsauv)
         bnet = bouton("Nettoyer la base", "corbeille", "secondaire")
         bnet.setStyleSheet("text-align: left; padding-left: 12px;")
@@ -271,6 +282,17 @@ class PageACL(QWidget):
         v.addWidget(carte_adm)
         v.addStretch()
         return defil
+
+    # ---- raccourcis communs (Ctrl+F, Ctrl+P, Ctrl+N), appelés par la fenêtre ----
+    def focus_recherche(self):
+        self.recherche.setFocus()
+        self.recherche.selectAll()
+
+    def imprimer(self):
+        self.menu_formats("print")
+
+    def nouveau(self):
+        self.importer_pdf()
 
     # ------------------------------------------------------------------
     def actualiser(self):
@@ -350,10 +372,30 @@ class PageACL(QWidget):
             b.setEnabled(bool(n))
 
     # ------------------------------------------------------------------
-    def importer_pdf(self):
+    @staticmethod
+    def pdf_glisse(evenement):
+        """Chemin du PDF glissé (un seul fichier .pdf), sinon None."""
+        urls = evenement.mimeData().urls() if evenement.mimeData().hasUrls() else []
+        if len(urls) == 1 and urls[0].isLocalFile() and urls[0].toLocalFile().lower().endswith(".pdf"):
+            return urls[0].toLocalFile()
+        return None
+
+    def dragEnterEvent(self, e):
+        if self.pdf_glisse(e):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        fichier = self.pdf_glisse(e)
+        if fichier:
+            e.acceptProposedAction()
+            QTimer.singleShot(0, lambda: self.importer_pdf(fichier))
+
+    def importer_pdf(self, fichier=None):
         if not self.service.est_deverrouillee():
+            toast(self, "Déverrouillez d'abord la base pour importer", "info")
             return
-        fichier, _ = QFileDialog.getOpenFileName(self, "Importer un PDF CMIL", "", "Fichiers PDF (*.pdf)")
+        if not fichier:
+            fichier, _ = QFileDialog.getOpenFileName(self, "Importer un PDF CMIL", "", "Fichiers PDF (*.pdf)")
         if not fichier:
             return
         self.b_import.setEnabled(False)
@@ -452,23 +494,31 @@ class PageACL(QWidget):
             self.fenetre.ouvrir_attestation(sel[0], "Perte ou oubli du mot de passe")
 
     def supprimer(self):
-        sel = self.selection()
+        sel = [dict(c) for c in self.selection()]
         if not sel:
             return
-        noms = sel[0]["nom"] if len(sel) == 1 else f"ces {len(sel)} comptes"
-        if confirmer(self, "Supprimer des comptes", f"Supprimer {noms} de la base ? Une sauvegarde automatique "
-                     "de la base est conservée dans « Sauvegardes_Base ».", "Supprimer", danger=True):
+        try:
             n = self.service.supprimer([c["login"] for c in sel])
-            core.journaliser("Suppression", sel)
-            toast(self, core.nb(n, "compte supprimé", "comptes supprimés"))
+        except Exception as e:
+            erreur(self, "Suppression impossible", str(e))
+            return
+        core.journaliser("Suppression", sel)
+
+        def annuler():
+            try:
+                remis = self.service.restaurer(sel)
+                core.journaliser("Suppression annulée", sel)
+                toast(self, core.nb(remis, "compte restauré", "comptes restaurés"))
+            except Exception as e:
+                erreur(self, "Restauration impossible", str(e))
+        texte = f"{sel[0]['nom']} supprimé" if n == 1 else core.nb(n, "compte supprimé", "comptes supprimés")
+        toast_annulable(self, texte, annuler)
 
     def menu_formats(self, mode):
         if not self.selection():
             return
         menu = QMenu(self)
-        menu.setStyleSheet(f"QMenu {{ background: {T.SURFACE_HAUTE}; border: 1px solid {T.BORDURE}; border-radius: 8px; padding: 6px; }}"
-                           f"QMenu::item {{ padding: 8px 18px 8px 10px; border-radius: 6px; }}"
-                           f"QMenu::item:selected {{ background: {T.BLEU_DOUX}; color: {T.TEXTE}; }}")
+        menu.setStyleSheet(style_menu())
         for titre, icone, fn in (("Fiches CMIL d'origine", "pdf", self.fiches), ("Tableau récapitulatif", "tableau", self.tableau),
                                  ("Pense-bêtes", "etiquette", self.pense_betes)):
             a = menu.addAction(icons.icone(icone, T.TEXTE_DOUX), titre)
@@ -515,22 +565,47 @@ class PageACL(QWidget):
             core.journaliser("Pense-bêtes " + ("imprimés" if mode == "print" else "exportés"), sel)
             core.ouvrir_fichier(pdf.pense_betes(sel, chemin))
 
-    def exporter_csv(self, tout):
+    def menu_csv(self, tout, ancre):
+        if not (self.service.comptes if tout else self.selection()):
+            return
+        menu = QMenu(self)
+        menu.setStyleSheet(style_menu())
+        a = menu.addAction(icons.icone("lien_externe", T.TEXTE_DOUX), "Ouvrir (fichier temporaire, supprimé au bout de 12 h)")
+        a.triggered.connect(lambda: self.exporter_csv(tout))
+        a = menu.addAction(icons.icone("exporter", T.TEXTE_DOUX), "Enregistrer une copie…")
+        a.triggered.connect(lambda: self.exporter_csv(tout, copie=True))
+        menu.exec_(ancre.mapToGlobal(ancre.rect().bottomLeft()))
+
+    def exporter_csv(self, tout, copie=False):
+        """Par défaut : CSV temporaire ouvert dans le tableur, purgé au bout de 12 h. Copie permanente sur demande."""
         comptes = self.service.comptes if tout else self.selection()
         if not comptes:
             return
         defaut = f"Sauvegarde_Base_{datetime.now():%Y%m%d}.csv" if tout else "Selection_identifiants.csv"
-        chemin, _ = QFileDialog.getSaveFileName(self, "Exporter en CSV", defaut, "Fichiers CSV (*.csv)")
-        if not chemin:
-            return
+        if copie:
+            if not confirmer(self, "Copie en clair", "Ce fichier contiendra les mots de passe en clair et ne sera pas "
+                             "supprimé automatiquement. Rangez-le dans un dossier protégé, puis supprimez-le dès qu'il "
+                             "n'est plus utile.", "Continuer", danger=True):
+                return
+            chemin, _ = QFileDialog.getSaveFileName(self, "Enregistrer une copie CSV", defaut, "Fichiers CSV (*.csv)")
+            if not chemin:
+                return
+        else:
+            chemin = core.fichier_impression(defaut)
         try:
             with open(chemin, "w", newline="", encoding="utf-8-sig") as f:
                 w = csv.writer(f, delimiter=";")
                 w.writerow(["Nom Prénom", "Type", "Classe", "Login ACL", "Mot de passe"])
                 for c in comptes:
                     w.writerow([c.get("nom"), c.get("type"), c.get("classe"), c.get("login"), c.get("mdp")])
-            core.journaliser("Sauvegarde CSV complète" if tout else "Export CSV", comptes)
-            toast(self, core.nb(len(comptes), "compte exporté", "comptes exportés") + " : ce fichier contient les mots de passe en clair", "info")
-            core.montrer_dans_explorateur(chemin)
         except OSError as e:
             erreur(self, "Export impossible", str(e))
+            return
+        action = ("Sauvegarde CSV complète" if tout else "Export CSV") + (" (copie enregistrée)" if copie else " (temporaire)")
+        core.journaliser(action, comptes)
+        if copie:
+            toast(self, core.nb(len(comptes), "compte exporté", "comptes exportés") + " : mots de passe en clair", "info")
+            core.montrer_dans_explorateur(chemin)
+        else:
+            toast(self, "CSV temporaire ouvert : il sera supprimé au bout de 12 h", "info")
+            core.ouvrir_fichier(chemin)

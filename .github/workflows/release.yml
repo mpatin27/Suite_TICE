@@ -1,8 +1,10 @@
 name: Publication
 
-# Pousser une étiquette de version (git tag v5.2 && git push origin v5.2) compile l'application,
-# génère l'installateur et le publie dans les Releases GitHub. L'application installée le détecte
-# ensuite au démarrage et propose la mise à jour.
+# Pousser une étiquette de version compile l'application, génère l'installateur et la version portable,
+# puis les publie dans les Releases GitHub. L'application installée le détecte au démarrage et propose la mise à jour.
+#   git tag -a v5.2 -m "Notes de version"      -> version finale (le message devient les notes affichées)
+#   git tag -a v5.3-beta1 -m "..."             -> préversion, proposée seulement aux postes en canal bêta
+#   git push origin <étiquette>
 on:
   push:
     tags: ["v*"]
@@ -33,12 +35,44 @@ jobs:
           $code = python -c "import sys; sys.path.insert(0, '.'); from suite import core; print(core.VERSION)"
           if ($code -ne $version) { throw "Étiquette v$version, mais VERSION = $code dans suite/core.py" }
           "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $pre = if ($version.Contains("-")) { "true" } else { "false" }
+          "PREVERSION=$pre" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Notes de version (message de l'étiquette)
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          git fetch --force origin "refs/tags/${tag}:refs/tags/${tag}"
+          $notes = (git tag -l --format='%(contents)' $tag | Out-String).Trim()
+          if (-not $notes -or $notes -eq (git log -1 --format=%B | Out-String).Trim()) { $notes = "Suite TICE $env:VERSION" }
+          Set-Content -Path notes_version.md -Value $notes -Encoding utf8
 
       - name: Tests
         run: python -m pytest tests -q
 
       - name: Compilation (PyInstaller)
         run: python -m PyInstaller Suite_TICE.spec --noconfirm --clean --distpath Setup_exe/dist --workpath build
+
+      - name: Signature de l'application
+        if: vars.SIGNATURE_AZURE == 'oui'
+        uses: ./.github/actions/signature
+        with:
+          dossier: ${{ github.workspace }}\Setup_exe\dist\Suite_TICE
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.SIGNATURE_ENDPOINT }}
+          compte: ${{ vars.SIGNATURE_COMPTE }}
+          profil: ${{ vars.SIGNATURE_PROFIL }}
+
+      - name: Version portable (zip)
+        shell: pwsh
+        run: |
+          $dossier = "Setup_exe/dist/Suite_TICE"
+          Set-Content -Path "$dossier/portable.txt" -Value "Version portable : les données sont dans le sous-dossier Donnees. Supprimer ce fichier pour revenir au fonctionnement installé." -Encoding utf8
+          New-Item -ItemType Directory -Force Setup_exe/Sortie_Setup | Out-Null
+          Compress-Archive -Path "$dossier/*" -DestinationPath "Setup_exe/Sortie_Setup/Suite_TICE_v${env:VERSION}_portable.zip" -Force
+          Remove-Item "$dossier/portable.txt"
 
       - name: Installateur (Inno Setup)
         shell: pwsh
@@ -48,9 +82,24 @@ jobs:
           & $iscc.FullName "/DAppVersion=$env:VERSION" Setup_exe/script_setup.iss
           if ($LASTEXITCODE -ne 0) { throw "Échec d'Inno Setup" }
 
+      - name: Signature de l'installateur
+        if: vars.SIGNATURE_AZURE == 'oui'
+        uses: ./.github/actions/signature
+        with:
+          dossier: ${{ github.workspace }}\Setup_exe\Sortie_Setup
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.SIGNATURE_ENDPOINT }}
+          compte: ${{ vars.SIGNATURE_COMPTE }}
+          profil: ${{ vars.SIGNATURE_PROFIL }}
+
       - name: Publication de la version
         uses: softprops/action-gh-release@v2
         with:
           name: Suite TICE ${{ env.VERSION }}
-          files: Setup_exe/Sortie_Setup/Setup_Suite_TICE_v${{ env.VERSION }}.exe
-          generate_release_notes: true
+          body_path: notes_version.md
+          prerelease: ${{ env.PREVERSION }}
+          files: |
+            Setup_exe/Sortie_Setup/Setup_Suite_TICE_v${{ env.VERSION }}.exe
+            Setup_exe/Sortie_Setup/Suite_TICE_v${{ env.VERSION }}_portable.zip

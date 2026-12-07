@@ -26,6 +26,8 @@ def donnees(tmp_path):
     core.P.recharger(str(tmp_path))
     core.P.session = str(tmp_path / "local" / "session.bin")
     core.P.ancienne_session = str(tmp_path / "tice_session.dat")
+    core.P.local = str(tmp_path / "local")
+    core.P.essais_pin = str(tmp_path / "local" / "essais_pin.json")
     yield tmp_path
 
 
@@ -91,5 +93,61 @@ def test_journal():
 def test_accords_et_versions():
     assert core.nb(1, "prêt") == "1 prêt" and core.nb(3, "prêt") == "3 prêts"
     assert core.nb(2, "mise à jour", "mises à jour") == "2 mises à jour"
-    assert version_tuple("v5.10.1") == (5, 10, 1)
+    assert version_tuple("v5.10.1")[:3] == (5, 10, 1)
     assert plus_recente("v5.10", "5.9") and not plus_recente("5.1", "5.1")
+    assert plus_recente("v5.1.1", "5.1") and plus_recente("5.2", "5.2-beta3")
+    assert plus_recente("5.2-beta3", "5.2-beta2") and plus_recente("5.2-beta1", "5.1.1")
+    assert not plus_recente("5.2-beta1", "5.2")
+
+
+def test_delai_pin():
+    assert core.attente_pin() == 0
+    for _ in range(core.ESSAIS_PIN_LIBRES - 1):
+        core.echec_pin()
+    assert core.attente_pin() == 0
+    core.echec_pin()
+    assert 25 <= core.attente_pin() <= 30
+    core.echec_pin()
+    assert 55 <= core.attente_pin() <= 60
+    assert core.delai_pin(50) == core.DELAI_PIN_MAX
+    core.reussite_pin()
+    assert core.attente_pin() == 0
+
+
+def test_codes_exemplaires():
+    assert core.proposer_code("Chargeur PC") == "CPC"
+    assert core.proposer_code("Souris") == "SOU"
+    assert core.proposer_code("Câble HDMI") == "CHD"
+    assert core.proposer_code("Chargeur PC", pris={"CPC"}) == "CPC2"
+    core.enregistrer_inventaire([{"id": "1", "materiel": "Chargeur PC", "quantite": 3, "note": ""},
+                                 {"id": "2", "materiel": "Clé USB", "quantite": 2, "note": "", "code": "USB"}])
+    arts = core.inventaire()
+    assert [a["code"] for a in arts] == ["CPC", "USB"]
+    assert core.exemplaires(arts[0]) == ["CPC-01", "CPC-02", "CPC-03"]
+    art, code = core.trouver_exemplaire(" cpc-2 ", arts)
+    assert art["id"] == "1" and code == "CPC-02"
+    assert core.trouver_exemplaire("CPC-04", arts) is None and core.trouver_exemplaire("XYZ-01", arts) is None
+    core.ajouter_pret("DUPONT Jean", "Chargeur PC", "", exemplaire="CPC-02", email="j.dupont@exemple.fr")
+    p = core.pret_de_l_exemplaire("CPC-02")
+    assert p and p["email"] == "j.dupont@exemple.fr"
+    core.marquer_rendu(p["id"])
+    assert core.pret_de_l_exemplaire("CPC-02") is None
+    core.annuler_rendu(p["id"])
+    assert core.pret_de_l_exemplaire("CPC-02")["statut"] == "En cours"
+    lien = core.mail_relance(p)
+    assert lien.startswith("mailto:j.dupont@exemple.fr?subject=") and "CPC-02" in lien
+
+
+def test_code128():
+    from suite import code128
+    assert code128.valeurs("CPC-03")[-1] == (104 + sum(i * v for i, v in enumerate(code128.valeurs("CPC-03")[1:-1], 1))) % 103
+    assert sum(code128.largeurs("CPC-03")) == 11 * 8 + 13
+    with pytest.raises(ValueError):
+        code128.valeurs("é")
+
+
+def test_interventions():
+    t = core.nouveau_ticket("Salle 102", "MARTIN Anne", "Vidéoprojecteur ; ne s'allume pas")
+    core.enregistrer_tickets([t])
+    lus = core.tickets()
+    assert lus[0]["probleme"] == "Vidéoprojecteur ; ne s'allume pas" and lus[0]["statut"] == "À faire"

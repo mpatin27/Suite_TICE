@@ -358,6 +358,12 @@ Alimentation : {self.v_batt.text()} ({self.c_batt.jauge.texte})
         QApplication.clipboard().setText(rapport)
         toast(self, "Rapport copié dans le presse-papier")
 
+    def imprimer(self):
+        self.rapport_pdf()
+
+    def actualiser_tout(self):
+        self.lancer_tests()
+
     def rapport_pdf(self):
         sections = [
             ("Poste et système", [("Nom du poste", self.v_host.text()), ("Modèle", self.v_modele.text()),

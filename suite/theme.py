@@ -52,10 +52,12 @@ SOMBRE["VERT_BORDURE"] = melange(SOMBRE["SURFACE"], SOMBRE["VERT"], 0.45)
 COULEURS_MODULES = {
     "accueil": "#0984e3", "acl": "#0984e3", "fiche": "#8e44ad", "attestations": "#d63031", "prets": "#e17055",
     "diagnostic": "#e58e0b", "portail": "#10b981", "statistiques": "#0fb9b1", "parametres": "#636e72",
+    "interventions": "#6c5ce7",
 }
 COULEURS_MODULES_SOMBRE = {
     "accueil": "#2e93ea", "acl": "#2e93ea", "fiche": "#b276d0", "attestations": "#ef5d5d", "prets": "#f0866d",
     "diagnostic": "#f5a623", "portail": "#2fd29d", "statistiques": "#2fd1c9", "parametres": "#a7b2bb",
+    "interventions": "#9187f2",
 }
 
 POLICE = "Segoe UI"
@@ -201,7 +203,7 @@ QLabel#SidebarTitre {{ color: white; font-size: 12.5pt; font-weight: 700; }}
 QLabel#SidebarSousTitre {{ color: #8d9aa5; font-size: 9pt; }}
 QLabel#SidebarSection {{ color: #6f7d88; font-size: 8.5pt; font-weight: 600; padding-left: 14px; }}
 QPushButton[variant="nav"] {{
-    background: transparent; color: #b2bec3; text-align: left; padding: 9px 12px;
+    background: transparent; color: #b2bec3; text-align: left; padding: 8px 12px;
     border-radius: 8px; font-weight: 600; font-size: 10pt; border: none;
 }}
 QPushButton[variant="nav"]:hover {{ background: {ANTHRACITE_2}; color: white; }}

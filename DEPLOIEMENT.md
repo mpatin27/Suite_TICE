@@ -1,0 +1,93 @@
+# Déployer la Suite TICE
+
+Trois façons d'installer, selon le poste.
+
+| Cas | Fichier | Mises à jour |
+|---|---|---|
+| Poste du service informatique | `Setup_Suite_TICE_v<version>.exe` | Automatiques, proposées au démarrage |
+| Plusieurs postes, sans passer sur chacun | Le même installateur, en mode silencieux par script | Automatiques |
+| Clé USB, poste sans droits d'installation | `Suite_TICE_v<version>_portable.zip` | Manuelles, depuis la page GitHub |
+
+Les deux fichiers sont joints à chaque version dans les Releases du dépôt GitHub.
+
+## Installation silencieuse (GPO, WAPT, script de connexion)
+
+L'application s'installe dans le profil de l'utilisateur (`%APPDATA%\Suite_TICE`). Le script doit donc tourner **à l'ouverture de session de l'utilisateur**, pas au démarrage de l'ordinateur : un script de démarrage s'exécute sous le compte système et installerait l'application dans le profil système.
+
+Sans droits administrateur :
+
+```powershell
+\\serveur\deploiement\Setup_Suite_TICE_v5.2.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DOSSIER="\\serveur\partage\Suite_TICE" /PORTAIL="https://portail.exemple.fr"
+```
+
+| Paramètre | Effet |
+|---|---|
+| `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` | Aucune fenêtre, aucun redémarrage |
+| `/CURRENTUSER` | Installation sans élévation (pas de demande d'autorisation administrateur) |
+| `/DOSSIER="..."` | Dossier des données partagé, écrit dans `config_lobby.json` |
+| `/PORTAIL="..."` | Adresse du portail des interventions |
+
+Avec `/DOSSIER` ou `/PORTAIL`, l'installateur réécrit `config_lobby.json` avec ces valeurs et désactive l'assistant de premier lancement. Le thème et les autres réglages de ce fichier repartent alors des valeurs par défaut. Sans ces paramètres, une configuration existante est conservée.
+
+Pour ne pas réinstaller à chaque connexion, testez d'abord la présence de l'exécutable :
+
+```powershell
+if (-not (Test-Path "$env:APPDATA\Suite_TICE\Suite_TICE.exe")) { & "\\serveur\deploiement\Setup_Suite_TICE_v5.2.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER }
+```
+
+Ensuite, chaque poste se met à jour seul depuis GitHub.
+
+## Version portable
+
+1. Décompressez `Suite_TICE_v<version>_portable.zip` sur la clé USB ou dans un dossier.
+2. Lancez `Suite_TICE.exe`.
+
+Le fichier `portable.txt` présent à côté de l'exe active ce mode : les données vont dans le sous-dossier `Donnees`, les réglages (taille de fenêtre, colonnes) dans `reglages.ini`, et rien n'est écrit dans le registre. Les mises à jour ne s'installent pas seules : l'application ouvre la page GitHub, et il suffit de remplacer les fichiers en gardant `Donnees` et `reglages.ini`.
+
+La session de déverrouillage (8 heures) reste liée au compte Windows du poste : sur un autre ordinateur, le code PIN est redemandé.
+
+## Préversions (canal bêta)
+
+Pour tester une version sur un poste avant de la proposer à tous :
+
+1. Passez `VERSION` à `5.3-beta1` dans `suite/core.py`, puis poussez.
+2. Créez l'étiquette et poussez-la :
+
+   ```powershell
+   git tag -a v5.3-beta1 -m "Ce qui change dans cette préversion"
+   ```
+
+   ```powershell
+   git push origin v5.3-beta1
+   ```
+
+3. GitHub la publie en tant que préversion. Seuls les postes où « Recevoir aussi les préversions » est coché (Paramètres, À propos) la voient.
+4. Une fois validée, publiez `v5.3` : tous les postes la reçoivent, y compris ceux en bêta.
+
+## Notes de version
+
+Le message de l'étiquette annotée devient le texte affiché dans la fenêtre de mise à jour :
+
+```powershell
+git tag -a v5.2 -m "Interventions, prêts par douchette, raccourcis clavier"
+```
+
+Le texte accepte le Markdown (listes avec `-`, gras avec `**`).
+
+## Signature de l'exécutable (facultatif)
+
+Sans signature, Windows SmartScreen peut afficher « Windows a protégé votre ordinateur » au premier lancement de l'installateur. La publication sait signer l'application et l'installateur avec **Azure Artifact Signing** (ex-Trusted Signing), un service Microsoft payant à l'abonnement mensuel. L'éligibilité dépend du pays et du type de compte (organisation ou particulier) : vérifiez-la sur la page du service avant de souscrire.
+
+Une fois le compte et le profil de certificat créés dans Azure, avec une inscription d'application qui a le rôle « Artifact Signing Certificate Profile Signer » :
+
+1. Dans le dépôt GitHub, Settings, Secrets and variables, Actions, onglet **Secrets** : `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`.
+2. Onglet **Variables** :
+
+   | Variable | Valeur |
+   |---|---|
+   | `SIGNATURE_AZURE` | `oui` |
+   | `SIGNATURE_ENDPOINT` | Point de terminaison de la région du compte, par exemple `https://weu.codesigning.azure.net/` |
+   | `SIGNATURE_COMPTE` | Nom du compte Artifact Signing |
+   | `SIGNATURE_PROFIL` | Nom du profil de certificat |
+
+Tant que `SIGNATURE_AZURE` ne vaut pas `oui`, la publication ne signe rien et fonctionne comme avant.

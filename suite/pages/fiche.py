@@ -138,6 +138,13 @@ class PageFiche(QWidget):
         v.addWidget(self.pile_onglets, 1)
         return w
 
+    def focus_recherche(self):
+        self.recherche.setFocus()
+        self.recherche.selectAll()
+
+    def nouveau(self):
+        self.nouveau_pret()
+
     def nouveau_pret(self):
         if self.compte:
             self.fenetre.aller("prets")

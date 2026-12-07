@@ -2,7 +2,7 @@
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal, QPropertyAnimation, QEasingCurve, QSize
 from PyQt5.QtGui import QColor, QPainter, QFont, QBrush, QPen
 from PyQt5.QtWidgets import (QFrame, QLabel, QPushButton, QVBoxLayout, QHBoxLayout, QWidget, QLineEdit,
-                             QButtonGroup, QAbstractItemView, QHeaderView, QDialog,
+                             QButtonGroup, QAbstractItemView, QHeaderView, QDialog, QSizePolicy,
                              QMessageBox, QGraphicsOpacityEffect, QApplication)
 
 from . import theme as T
@@ -135,6 +135,7 @@ class EnTetePage(QWidget):
         textes.setSpacing(2)
         self.titre = libelle(titre, "TitrePage")
         self.sous_titre = libelle(sous_titre, "SousTitrePage")
+        self.sous_titre.setMinimumWidth(1)
         textes.addWidget(self.titre)
         textes.addWidget(self.sous_titre)
         lay.addLayout(textes, 1)
@@ -143,6 +144,8 @@ class EnTetePage(QWidget):
         lay.addLayout(self.actions)
 
     def ajouter(self, widget):
+        if isinstance(widget, QPushButton):
+            widget.setMinimumWidth(widget.sizeHint().width())  # le sous-titre s'efface avant les boutons
         self.actions.addWidget(widget)
 
 
@@ -153,6 +156,7 @@ class Segments(QFrame):
     def __init__(self, libelles, index=0):
         super().__init__()
         self.setObjectName("Segments")
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)  # jamais tronqué par le champ voisin
         lay = QHBoxLayout(self)
         lay.setContentsMargins(3, 3, 3, 3)
         lay.setSpacing(2)
@@ -165,6 +169,7 @@ class Segments(QFrame):
             self.groupe.addButton(b, i)
             lay.addWidget(b)
             self.boutons.append(b)
+            b.setMinimumWidth(b.sizeHint().width())
         self.boutons[index].setChecked(True)
         self.groupe.buttonClicked[int].connect(self.change.emit)
 
@@ -176,7 +181,12 @@ class Segments(QFrame):
         self.change.emit(i)
 
     def renommer(self, i, texte):
-        self.boutons[i].setText(texte)
+        b = self.boutons[i]
+        if b.text() == texte:
+            return
+        b.setText(texte)
+        b.setMinimumWidth(b.sizeHint().width())  # les compteurs changent la largeur : jamais de texte coupé
+        self.updateGeometry()
 
 
 class ChampRecherche(QLineEdit):
@@ -331,7 +341,72 @@ class ChampDate(QLineEdit):
         return "" if not self.text().replace("/", "").strip() else self.text()
 
 
-def configurer_table(table, entetes, etirer=(), hauteur=42):
+class MemoireTable:
+    """
+    Mémorise sur le poste la largeur des colonnes (redimensionnables à la souris) et le tri d'un tableau.
+    Les colonnes non étirées s'ajustent au contenu tant que l'utilisateur ne les a pas redimensionnées.
+    """
+
+    def __init__(self, table, cle, etirer):
+        from PyQt5.QtCore import QTimer as _QTimer
+        from .reglages import reglages
+        self.table, self.cle, self.etirer = table, f"tables/{cle}", set(etirer)
+        self.r = reglages()
+        lu = self.r.value(f"{self.cle}/largeurs") or {}
+        self.largeurs = {int(k): int(v) for k, v in dict(lu).items()} if isinstance(lu, dict) else {}
+        self.auto = False
+        entete = table.horizontalHeader()
+        for i in range(table.columnCount()):
+            if i not in self.etirer:
+                entete.setSectionResizeMode(i, QHeaderView.Interactive)
+                if i in self.largeurs:
+                    table.setColumnWidth(i, self.largeurs[i])
+        self.minuteur = _QTimer(table)
+        self.minuteur.setSingleShot(True)
+        self.minuteur.timeout.connect(self.ajuster)
+        modele = table.model()
+        for sig in (modele.rowsInserted, modele.modelReset, modele.dataChanged):
+            sig.connect(lambda *_a: self.minuteur.start(0))
+        entete.sectionResized.connect(self._redimensionnee)
+        tri = self.r.value(f"{self.cle}/tri")
+        if table.isSortingEnabled() and tri:
+            try:
+                col, ordre = (int(x) for x in str(tri).split(","))
+                table.sortByColumn(col, Qt.SortOrder(ordre))
+            except ValueError:
+                pass
+        entete.sortIndicatorChanged.connect(
+            lambda col, ordre: table.isSortingEnabled() and self.r.setValue(f"{self.cle}/tri", f"{col},{int(ordre)}"))
+
+    LARGEUR_AUTO_MAX = 240
+
+    def ajuster(self):
+        self.auto = True
+        try:
+            for i in range(self.table.columnCount()):
+                mode = self.table.horizontalHeader().sectionResizeMode(i)
+                if i not in self.etirer and i not in self.largeurs and mode == QHeaderView.Interactive:
+                    self.table.resizeColumnToContents(i)
+                    if self.table.columnWidth(i) > self.LARGEUR_AUTO_MAX:
+                        self.table.setColumnWidth(i, self.LARGEUR_AUTO_MAX)
+        finally:
+            self.auto = False
+
+    def _redimensionnee(self, i, _ancienne, nouvelle):
+        if self.auto or i in self.etirer or not self.table.isVisible():
+            return
+        if self.table.horizontalHeader().sectionResizeMode(i) != QHeaderView.Interactive:
+            return
+        self.largeurs[i] = nouvelle
+        self.r.setValue(f"{self.cle}/largeurs", {str(k): v for k, v in self.largeurs.items()})
+
+    def reinitialiser(self):
+        self.largeurs.clear()
+        self.r.remove(self.cle)
+        self.ajuster()
+
+
+def configurer_table(table, entetes, etirer=(), hauteur=42, cle=None):
     table.setColumnCount(len(entetes))
     table.setHorizontalHeaderLabels(entetes)
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -346,6 +421,8 @@ def configurer_table(table, entetes, etirer=(), hauteur=42):
     table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     for i in range(len(entetes)):
         table.horizontalHeader().setSectionResizeMode(i, QHeaderView.Stretch if i in etirer else QHeaderView.ResizeToContents)
+    if cle:
+        table.memoire = MemoireTable(table, cle, etirer)
     return table
 
 
@@ -365,7 +442,7 @@ def copier_temporairement(texte, delai_ms=60_000):
 
 
 class Toast(QFrame):
-    def __init__(self, parent, message, genre="info"):
+    def __init__(self, parent, message, genre="info", action=None, rappel=None):
         super().__init__(parent)
         self.setObjectName("Toast")
         lay = QHBoxLayout(self)
@@ -376,6 +453,18 @@ class Toast(QFrame):
         pic.setPixmap(icons.pixmap(ic[0], ic[1], 18))
         lay.addWidget(pic)
         lay.addWidget(QLabel(message))
+        if action:
+            b = QPushButton(action)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setStyleSheet("QPushButton { color: #74b9ff; font-weight: 700; background: transparent; border: none; "
+                            "padding: 0 0 0 10px; } QPushButton:hover { color: white; }")
+
+            def cliquer():
+                b.setEnabled(False)
+                self.cacher()
+                rappel()
+            b.clicked.connect(cliquer)
+            lay.addWidget(b)
         self.adjustSize()
         self.effet = QGraphicsOpacityEffect(self)
         self.setGraphicsEffect(self.effet)
@@ -394,6 +483,9 @@ class Toast(QFrame):
         QTimer.singleShot(duree, self.cacher)
 
     def cacher(self):
+        if getattr(self, "_cache", False):
+            return
+        self._cache = True
         self.anim.setDirection(QPropertyAnimation.Backward)
         self.anim.finished.connect(self.deleteLater)
         self.anim.start()
@@ -406,6 +498,16 @@ def toast(widget, message, genre="succes"):
     for t in fen.findChildren(Toast):
         t.deleteLater()
     Toast(fen, message, genre).montrer()
+
+
+def toast_annulable(widget, message, annuler, duree=8000):
+    """Notification avec un bouton « Annuler » pendant quelques secondes (remplace les confirmations)."""
+    fen = widget.window() if widget else None
+    if fen is None or not fen.isVisible():
+        return
+    for t in fen.findChildren(Toast):
+        t.deleteLater()
+    Toast(fen, message, "succes", "Annuler", annuler).montrer(duree)
 
 
 def confirmer(parent, titre, texte, bouton_ok="Confirmer", danger=False):
@@ -557,7 +659,29 @@ class EcranVerrou(QWidget):
         self.emplacement.setAlignment(Qt.AlignCenter)
         self.emplacement.setWordWrap(True)
         c.addWidget(self.emplacement)
+        self.compte_rebours = QTimer(self)
+        self.compte_rebours.timeout.connect(self._maj_attente)
         self.actualiser()
+
+    def _maj_attente(self):
+        """Après plusieurs erreurs de PIN : saisie bloquée et compte à rebours."""
+        reste = core.attente_pin() if self.service.existe() else 0
+        bloque = reste > 0
+        self.pin.setEnabled(not bloque)
+        self.btn.setEnabled(not bloque)
+        if bloque:
+            self.pin.clear()
+            minutes, secondes = divmod(reste, 60)
+            duree = f"{minutes} min {secondes:02d} s" if minutes else f"{secondes} s"
+            self.message.setText(f"Trop d'erreurs de code PIN. Réessayez dans {duree}.")
+            if not self.compte_rebours.isActive():
+                self.compte_rebours.start(1000)
+        else:
+            if self.compte_rebours.isActive():
+                self.compte_rebours.stop()
+                self.message.setText("")
+                self.pin.setFocus()
+        return bloque
 
     def actualiser(self):
         creation = not self.service.existe()
@@ -572,6 +696,7 @@ class EcranVerrou(QWidget):
         self.message.setText("")
         self.pin.clear()
         self.pin2.clear()
+        self._maj_attente()
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -579,7 +704,7 @@ class EcranVerrou(QWidget):
 
     def valider(self):
         pin = self.pin.text()
-        if not pin:
+        if not pin or self._maj_attente():
             return
         try:
             if not self.service.existe():
@@ -608,9 +733,10 @@ class EcranVerrou(QWidget):
             self.message.setText("Code PIN incorrect.")
             self.pin.selectAll()
             self.pin.setFocus()
+            QTimer.singleShot(0, self._maj_attente)
         except OSError as e:
             self.message.setText(f"Lecture impossible : {e}")
         finally:
-            self.btn.setEnabled(True)
+            self.btn.setEnabled(not self.compte_rebours.isActive())
             if self.service.existe():
                 self.btn.setText("Déverrouiller")

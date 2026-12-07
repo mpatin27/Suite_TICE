@@ -21,7 +21,7 @@ from datetime import datetime
 
 from cryptography.fernet import Fernet, InvalidToken
 
-VERSION = "5.1.1"
+VERSION = "5.2"
 APP_NAME = "Suite_TICE"
 
 __all__ = ["InvalidToken"]
@@ -59,7 +59,7 @@ def fichier_config():
 
 def charger_config():
     try:
-        with open(fichier_config(), "r", encoding="utf-8") as f:
+        with open(fichier_config(), "r", encoding="utf-8-sig") as f:
             cfg = json.load(f)
             if isinstance(cfg, dict):
                 return cfg
@@ -72,7 +72,14 @@ def sauvegarder_config(config):
     ecrire_atomique(fichier_config(), json.dumps(config, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
+def est_portable():
+    """Version portable (zip) : un fichier portable.txt à côté de l'exe ; tout reste dans ce dossier."""
+    return est_compile() and os.path.exists(os.path.join(get_install_dir(), "portable.txt"))
+
+
 def dossier_donnees_defaut():
+    if est_portable():
+        return os.path.join(get_install_dir(), "Donnees")
     if est_compile():
         return get_install_dir()
     return os.path.join(get_projet_dir(), "donnees_dev")
@@ -90,6 +97,7 @@ class Chemins:
         self.session = os.path.join(local, "session.bin")
         self.impressions = os.path.join(local, "impressions")
         self.ancienne_session = os.path.join(tempfile.gettempdir(), "tice_session.dat")
+        self.essais_pin = os.path.join(local, "essais_pin.json")
         self.recharger()
 
     def recharger(self, racine=None):
@@ -110,12 +118,57 @@ class Chemins:
         self.inventaire = os.path.join(racine, "inventaire_materiel.csv")
         self.journal = os.path.join(racine, "journal_acces.csv")
         self.rapports = os.path.join(racine, "Rapports_Diagnostic")
+        self.tickets = os.path.join(racine, "suivi_interventions.csv")
 
 
 P = Chemins()
 
 DUREE_SESSION_HEURES = 8
 LONGUEUR_MIN_PIN = 6
+ESSAIS_PIN_LIBRES = 3          # erreurs tolérées avant d'imposer un délai
+DELAI_PIN_MAX = 15 * 60        # secondes
+
+
+# ---- Erreurs de PIN : délai croissant, mémorisé sur le poste (survit à un redémarrage) ----
+
+def _lire_essais():
+    try:
+        with open(P.essais_pin, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return int(d.get("echecs", 0)), float(d.get("dernier", 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0, 0.0
+
+
+def delai_pin(echecs):
+    """Délai imposé après `echecs` erreurs : 30 s, 1 min, 2 min… jusqu'à 15 min."""
+    if echecs < ESSAIS_PIN_LIBRES:
+        return 0
+    return min(30 * 2 ** (echecs - ESSAIS_PIN_LIBRES), DELAI_PIN_MAX)
+
+
+def attente_pin(maintenant=None):
+    """Secondes à attendre avant le prochain essai (0 si libre)."""
+    echecs, dernier = _lire_essais()
+    reste = dernier + delai_pin(echecs) - (maintenant or time.time())
+    return max(0, int(reste + 0.999))
+
+
+def echec_pin():
+    echecs, _d = _lire_essais()
+    try:
+        assurer_dossier(P.local)
+        ecrire_atomique(P.essais_pin, json.dumps({"echecs": echecs + 1, "dernier": time.time()}).encode())
+    except OSError:
+        pass
+    return echecs + 1
+
+
+def reussite_pin():
+    try:
+        os.remove(P.essais_pin)
+    except OSError:
+        pass
 
 
 def assurer_dossier(chemin):
@@ -547,8 +600,11 @@ def fusionner_comptes(existants, nouveaux):
 
 ENTETE_INTERVENTIONS = ["Date", "Type d'intervention", "Utilisateur", "Classe", "Commentaire"]
 ENTETE_IMPORTS = ["Date d'import", "Fichier d'origine", "Archive générée", "Comptes ajoutés", "Mises à jour"]
-ENTETE_PRETS = ["ID", "Date_Pret", "Emprunteur", "Materiel", "Statut", "Date_Retour", "Commentaire", "Retour_Prevu"]
-ENTETE_INVENTAIRE = ["ID", "Materiel", "Quantite", "Note"]
+ENTETE_PRETS = ["ID", "Date_Pret", "Emprunteur", "Materiel", "Statut", "Date_Retour", "Commentaire", "Retour_Prevu",
+                "Exemplaire", "Email"]
+ENTETE_INVENTAIRE = ["ID", "Materiel", "Quantite", "Note", "Code"]
+ENTETE_TICKETS = ["ID", "Date", "Lieu", "Demandeur", "Probleme", "Statut", "Notes", "Date_Resolution"]
+STATUTS_TICKET = ["À faire", "En cours", "Résolu"]
 SEUIL_RELANCE_JOURS = 7
 ENTETE_JOURNAL = ["Date", "Poste", "Utilisateur Windows", "Action", "Comptes"]
 
@@ -613,14 +669,16 @@ def prets():
             continue
         res.append({"id": l[0], "date": l[1], "emprunteur": l[2], "materiel": l[3], "statut": l[4],
                     "retour": l[5], "commentaire": l[6] if len(l) > 6 else "",
-                    "prevu": l[7] if len(l) > 7 else ""})
+                    "prevu": l[7] if len(l) > 7 else "", "exemplaire": l[8] if len(l) > 8 else "",
+                    "email": l[9] if len(l) > 9 else ""})
     return res
 
 
-def ajouter_pret(emprunteur, materiel, commentaire, prevu=""):
+def ajouter_pret(emprunteur, materiel, commentaire, prevu="", exemplaire="", email=""):
     id_pret = datetime.now().strftime("%Y%m%d%H%M%S%f")
     ajouter_ligne_csv(P.prets, ENTETE_PRETS,
-                      [id_pret, datetime.now().strftime("%d/%m/%Y"), emprunteur, materiel, "En cours", "", commentaire, prevu])
+                      [id_pret, datetime.now().strftime("%d/%m/%Y"), emprunteur, materiel, "En cours", "", commentaire,
+                       prevu, exemplaire, email])
     return id_pret
 
 
@@ -649,13 +707,81 @@ def inventaire():
                 qte = max(0, int(l[2]))
             except ValueError:
                 qte = 0
-            res.append({"id": l[0], "materiel": l[1], "quantite": qte, "note": l[3] if len(l) > 3 else ""})
+            res.append({"id": l[0], "materiel": l[1], "quantite": qte, "note": l[3] if len(l) > 3 else "",
+                        "code": l[4].strip().upper() if len(l) > 4 else ""})
+    if assurer_codes(res):
+        try:
+            enregistrer_inventaire(res)
+        except OSError:
+            pass
     return res
 
 
 def enregistrer_inventaire(articles):
+    assurer_codes(articles)
     ecrire_csv(P.inventaire, ENTETE_INVENTAIRE,
-               [[a["id"], a["materiel"], str(a["quantite"]), a.get("note", "")] for a in articles])
+               [[a["id"], a["materiel"], str(a["quantite"]), a.get("note", ""), a.get("code", "")] for a in articles])
+
+
+# ---- Codes des exemplaires (étiquettes à code-barres) ----
+# Chaque article a un code court (ex. « CPC » pour Chargeur PC) ; l'exemplaire n° 3 porte « CPC-03 ».
+
+MOTIF_CODE = re.compile(r"^\s*([A-Z0-9]{2,8})-(\d{1,3})\s*$")
+
+
+def proposer_code(nom, pris=()):
+    mots = re.findall(r"[A-Z0-9]+", sans_accents(nom).upper())
+    if not mots:
+        mots = ["MAT"]
+    base = "".join(m[0] for m in mots)[:4]
+    if len(base) < 3:
+        base = (base + mots[-1][1:])[:3]
+    base = base.ljust(3, "X")
+    pris = {c.upper() for c in pris}
+    code, n = base, 2
+    while code in pris:
+        code = f"{base}{n}"
+        n += 1
+    return code
+
+
+def assurer_codes(articles):
+    """Donne un code aux articles qui n'en ont pas. Renvoie True si quelque chose a changé."""
+    change = False
+    pris = {a.get("code") for a in articles if a.get("code")}
+    for a in articles:
+        if not a.get("code"):
+            a["code"] = proposer_code(a["materiel"], pris)
+            pris.add(a["code"])
+            change = True
+    return change
+
+
+def code_exemplaire(article, numero):
+    return f"{article['code']}-{numero:02d}"
+
+
+def exemplaires(article):
+    return [code_exemplaire(article, n) for n in range(1, article["quantite"] + 1)]
+
+
+def trouver_exemplaire(texte, articles=None):
+    """« cpc-3 » -> (article, code normalisé « CPC-03 ») si l'article existe et que le numéro est dans sa quantité."""
+    m = MOTIF_CODE.match((texte or "").upper())
+    if not m:
+        return None
+    articles = inventaire() if articles is None else articles
+    for a in articles:
+        if a.get("code") == m.group(1):
+            n = int(m.group(2))
+            if 1 <= n <= max(a["quantite"], 1):
+                return a, code_exemplaire(a, n)
+    return None
+
+
+def pret_de_l_exemplaire(code, liste_prets=None):
+    liste_prets = prets() if liste_prets is None else liste_prets
+    return next((p for p in liste_prets if p["statut"] == "En cours" and p.get("exemplaire") == code), None)
 
 
 def disponibilites(articles=None, liste_prets=None):
@@ -675,12 +801,57 @@ def disponibilites(articles=None, liste_prets=None):
     return res
 
 
-def marquer_rendu(id_pret):
+def _changer_statut(id_pret, statut, date_retour):
     lignes = lire_csv(P.prets)
     for l in lignes:
         if l and l[0] == id_pret:
             while len(l) < len(ENTETE_PRETS):
                 l.append("")
-            l[4] = "Rendu"
-            l[5] = datetime.now().strftime("%d/%m/%Y")
+            l[4] = statut
+            l[5] = date_retour
     ecrire_csv(P.prets, ENTETE_PRETS, lignes)
+
+
+def marquer_rendu(id_pret):
+    _changer_statut(id_pret, "Rendu", datetime.now().strftime("%d/%m/%Y"))
+
+
+def annuler_rendu(id_pret):
+    _changer_statut(id_pret, "En cours", "")
+
+
+def mail_relance(p):
+    """Lien mailto: pré-rempli pour relancer un emprunteur."""
+    from urllib.parse import quote
+    prevu = parse_date(p.get("prevu", ""))
+    echeance = f"le {prevu:%d/%m/%Y}" if prevu else "dès que possible"
+    sujet = f"Retour du matériel emprunté : {p['materiel']}"
+    corps = (f"Bonjour,\n\nVous avez emprunté le {p['date']} le matériel suivant au service informatique : "
+             f"{p['materiel']}" + (f" (exemplaire {p['exemplaire']})" if p.get("exemplaire") else "") +
+             f".\nMerci de le rapporter {echeance}" + (" : la date de retour prévue est dépassée" if prevu else "") +
+             ".\n\nCordialement,\nLe service informatique")
+    return f"mailto:{quote(p.get('email', ''), safe='@')}?subject={quote(sujet)}&body={quote(corps)}"
+
+
+# ---- Suivi des interventions (tickets) ----
+
+def tickets():
+    res = []
+    for l in lire_csv(P.tickets):
+        if len(l) >= 6:
+            l = l + [""] * (len(ENTETE_TICKETS) - len(l))
+            res.append({"id": l[0], "date": l[1], "lieu": l[2], "demandeur": l[3], "probleme": l[4],
+                        "statut": l[5] if l[5] in STATUTS_TICKET else STATUTS_TICKET[0], "notes": l[6], "resolu": l[7]})
+    return res
+
+
+def enregistrer_tickets(liste):
+    ecrire_csv(P.tickets, ENTETE_TICKETS,
+               [[t["id"], t["date"], t["lieu"], t["demandeur"], t["probleme"], t["statut"], t.get("notes", ""),
+                 t.get("resolu", "")] for t in liste])
+
+
+def nouveau_ticket(lieu, demandeur, probleme, notes=""):
+    return {"id": datetime.now().strftime("%Y%m%d%H%M%S%f"), "date": datetime.now().strftime("%d/%m/%Y %H:%M"),
+            "lieu": lieu, "demandeur": demandeur, "probleme": probleme, "statut": STATUTS_TICKET[0],
+            "notes": notes, "resolu": ""}

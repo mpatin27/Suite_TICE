@@ -181,6 +181,16 @@ class PageAttestations(QWidget):
         self.motif.setPlainText(motif)
         self.naissance.setFocus()
 
+    def focus_recherche(self):
+        self.nom.setFocus()
+        self.nom.selectAll()
+
+    def nouveau(self):
+        self.effacer()
+
+    def imprimer(self):
+        self.generer()
+
     def effacer(self):
         for w in (self.nom, self.naissance, self.classe):
             w.clear()

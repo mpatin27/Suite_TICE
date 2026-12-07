@@ -203,3 +203,64 @@ class GenerateurAttestation(QObject):
         if self.page:
             self.page.deleteLater()
             self.page = None
+
+
+def etiquettes(liste, chemin):
+    """
+    Planche A4 d'étiquettes à code-barres (3 × 8 étiquettes de 70 × 37 mm, format courant).
+    liste : [(code, libellé)], ex. [("CPC-03", "Chargeur PC n° 3")].
+    """
+    from PyQt5.QtCore import QRectF, Qt
+    from PyQt5.QtGui import QPainter, QFont, QColor
+    from . import code128
+
+    printer = QPrinter(QPrinter.HighResolution)
+    printer.setOutputFormat(QPrinter.PdfFormat)
+    printer.setOutputFileName(chemin)
+    printer.setPageSize(QPrinter.A4)
+    printer.setFullPage(True)
+    mm = printer.resolution() / 25.4
+    colonnes, lignes, larg, haut = 3, 8, 70.0, 37.0
+    marge_haut = (297.0 - lignes * haut) / 2
+    p = QPainter(printer)
+    try:
+        for i, (code, libelle_txt) in enumerate(liste):
+            if i and i % (colonnes * lignes) == 0:
+                printer.newPage()
+            pos = i % (colonnes * lignes)
+            x0 = (pos % colonnes) * larg * mm
+            y0 = (marge_haut + (pos // colonnes) * haut) * mm
+            interieur = QRectF(x0 + 4 * mm, y0 + 3 * mm, (larg - 8) * mm, (haut - 6) * mm)
+
+            f = QFont("Segoe UI", 9)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(QColor(TEXTE))
+            p.drawText(QRectF(interieur.x(), interieur.y(), interieur.width(), 5 * mm),
+                       Qt.AlignHCenter | Qt.AlignVCenter, p.fontMetrics().elidedText(libelle_txt, Qt.ElideRight, int(interieur.width())))
+
+            barres = code128.largeurs(code)
+            total = code128.nb_modules(code)
+            module = min(interieur.width() / total, 0.5 * mm)
+            x = interieur.x() + (interieur.width() - total * module) / 2 + code128.MARGE * module
+            y, h = interieur.y() + 6 * mm, 14 * mm
+            barre = True
+            for w in barres:
+                if barre:
+                    p.fillRect(QRectF(x, y, w * module, h), QColor("#000000"))
+                x += w * module
+                barre = not barre
+
+            f = QFont("Consolas", 11)
+            f.setBold(True)
+            p.setFont(f)
+            p.drawText(QRectF(interieur.x(), y + h + 0.8 * mm, interieur.width(), 5 * mm), Qt.AlignHCenter | Qt.AlignTop, code)
+            f = QFont("Segoe UI")
+            f.setPointSizeF(6.5)
+            p.setFont(f)
+            p.setPen(QColor(DOUX))
+            p.drawText(QRectF(interieur.x(), interieur.bottom() - 3.2 * mm, interieur.width(), 3.2 * mm),
+                       Qt.AlignHCenter | Qt.AlignBottom, "Service informatique, Lycée François 1er")
+    finally:
+        p.end()
+    return chemin

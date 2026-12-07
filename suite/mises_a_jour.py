@@ -21,8 +21,20 @@ def depot():
 
 
 def version_tuple(texte):
-    """'v5.10.1' -> (5, 10, 1) ; comparaison numérique, pas alphabétique."""
-    return tuple(int(n) for n in re.findall(r"\d+", texte or "")[:3]) or (0,)
+    """
+    'v5.10.1' -> (5, 10, 1, 1, 0) ; 'v5.2-beta2' -> (5, 2, 0, 0, 2).
+    Comparaison numérique, et une préversion passe avant la version finale du même numéro.
+    """
+    texte = (texte or "").strip().lstrip("vV")
+    principal, _sep, pre = texte.partition("-")
+    nums = [int(n) for n in re.findall(r"\d+", principal)[:3]]
+    nums += [0] * (3 - len(nums))
+    pre_num = re.findall(r"\d+", pre)
+    return tuple(nums) + ((0, int(pre_num[0]) if pre_num else 0) if pre else (1, 0))
+
+
+def canal_beta():
+    return core.charger_config().get("canal") == "beta"
 
 
 def plus_recente(distante, locale=core.VERSION):
@@ -35,7 +47,9 @@ class VerificationMaj(QThread):
     aucune = pyqtSignal(str)
 
     def run(self):
-        url = f"https://api.github.com/repos/{depot()}/releases/latest"
+        # Canal stable : dernière version finale. Canal bêta : la plus récente, préversions comprises.
+        beta = canal_beta()
+        url = f"https://api.github.com/repos/{depot()}/releases" + ("?per_page=15" if beta else "/latest")
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=ENTETES), timeout=8) as r:
                 rel = json.loads(r.read().decode("utf-8"))
@@ -45,6 +59,12 @@ class VerificationMaj(QThread):
         except Exception as e:
             self.aucune.emit(f"GitHub injoignable ({e.__class__.__name__})")
             return
+        if beta:
+            publiees = [x for x in rel if not x.get("draft")]
+            if not publiees:
+                self.aucune.emit("Aucune version publiée")
+                return
+            rel = max(publiees, key=lambda x: version_tuple(x.get("tag_name", "")))
         tag = rel.get("tag_name", "")
         if not plus_recente(tag):
             self.aucune.emit(f"Version {core.VERSION} à jour")
@@ -55,6 +75,7 @@ class VerificationMaj(QThread):
             return
         self.trouvee.emit({
             "version": tag.lstrip("vV"), "notes": rel.get("body") or "", "page": rel.get("html_url", ""),
+            "preversion": bool(rel.get("prerelease")),
             "url": actif["browser_download_url"], "nom": actif["name"], "taille": actif.get("size", 0),
             "sha256": (actif.get("digest") or "").replace("sha256:", "").lower(),
         })
