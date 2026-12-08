@@ -7,15 +7,70 @@ from datetime import datetime
 
 import psutil
 
-from PyQt5.QtCore import Qt, QTimer, QRectF
-from PyQt5.QtGui import QColor, QFont, QPainter, QPen
 import os
 
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QApplication, QScrollArea, QFrame
+from PyQt5.QtCore import Qt, QTimer, QRectF, QThread, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QPainter, QPen
+from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QApplication, QScrollArea, QFrame,
+                             QStackedWidget)
 
 from .. import core, theme as T, icons, pdf
 from ..reseau import TestsReseau
-from ..widgets import Carte, EnTetePage, bouton, toast, erreur
+from ..widgets import Carte, EnTetePage, EtatVide, bouton, toast, erreur
+
+
+class LectureMateriel(QThread):
+    """Interrogation WMI (lente : plusieurs secondes) hors du fil de l'interface."""
+    fini = pyqtSignal(dict)
+
+    def run(self):
+        # COM est initialisé pour ce fil sans CoUninitialize : le module wmi garde des objets
+        # en cache, et les libérer après la fermeture de COM afficherait des erreurs à la sortie.
+        try:
+            import pythoncom
+            pythoncom.CoInitialize()
+        except Exception:
+            pass
+        self.fini.emit(self.lire())
+
+    @staticmethod
+    def lire():
+        res = {}
+        try:
+            import wmi
+            w = wmi.WMI()
+            try:
+                cs = w.Win32_ComputerSystem()[0]
+                res["modele"] = f"{cs.Manufacturer} {cs.Model}".strip()
+            except Exception:
+                pass
+            try:
+                for a in w.Win32_NetworkAdapterConfiguration(IPEnabled=True):
+                    if a.DefaultIPGateway:
+                        res["passerelle"] = a.DefaultIPGateway[0]
+                        break
+            except Exception:
+                pass
+            try:
+                cpu = w.Win32_Processor()[0]
+                res["cpu"] = nettoyer_cpu(cpu.Name)
+                res["coeurs"] = f"{cpu.NumberOfCores} cœurs, {cpu.NumberOfLogicalProcessors} threads"
+            except Exception:
+                pass
+            try:
+                res["gpu"] = w.Win32_VideoController()[0].Name.strip().replace("(R)", "").replace("(TM)", "")
+            except Exception:
+                pass
+            try:
+                ld = w.query("SELECT * FROM Win32_LogicalDisk WHERE DeviceID='C:'")[0]
+                for part in ld.associators("Win32_LogicalDiskToPartition"):
+                    for disk in part.associators("Win32_DiskDriveToDiskPartition"):
+                        res["disque"] = PageDiagnostic.type_disque(wmi, disk)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        return res
 
 
 class LigneTest(QWidget):
@@ -132,19 +187,41 @@ class PageDiagnostic(QWidget):
         super().__init__()
         self.fenetre = fenetre
         self.setObjectName("Page")
-        self._statique = False
+        self.lance = False
+        self.lecture = None
         externe = QVBoxLayout(self)
         externe.setContentsMargins(0, 0, 0, 0)
+        self.pile = QStackedWidget()
+        externe.addWidget(self.pile)
+
+        # Avant le lancement : rien n'est mesuré, ouvrir la page par erreur ne coûte rien
+        intro = QWidget()
+        li = QVBoxLayout(intro)
+        li.setContentsMargins(36, 30, 36, 28)
+        li.setSpacing(20)
+        li.addWidget(EnTetePage("Diagnostic PC", "Matériel, système et réseau de ce poste", "diagnostic", "diagnostic"))
+        self.b_lancer = bouton("Lancer le diagnostic", "diagnostic", "primaire")
+        self.b_lancer.setMinimumHeight(40)
+        self.b_lancer.clicked.connect(self.lancer)
+        li.addWidget(EtatVide("diagnostic", "Diagnostic de ce poste",
+                              "Lit le modèle, le processeur, la mémoire et le disque, puis teste le réseau "
+                              "jusqu'au portail et au dossier des données. Comptez quelques secondes.",
+                              self.b_lancer), 1)
+        self.pile.addWidget(intro)
+
         defil = QScrollArea()
         defil.setWidgetResizable(True)
         defil.setFrameShape(QFrame.NoFrame)
-        externe.addWidget(defil)
+        self.pile.addWidget(defil)
         contenu = QWidget()
         defil.setWidget(contenu)
         lay = QVBoxLayout(contenu)
         lay.setContentsMargins(36, 30, 36, 28)
         lay.setSpacing(20)
         self.entete = EnTetePage("Diagnostic PC", "Mesures de ce poste, actualisées chaque seconde", "diagnostic", "diagnostic")
+        self.b_relancer = bouton("Relancer", "rafraichir", "secondaire", tooltip="Relire le matériel et refaire les tests (F5)")
+        self.b_relancer.clicked.connect(self.lancer)
+        self.entete.ajouter(self.b_relancer)
         self.b_copier = bouton("Copier", "copier", "secondaire", tooltip="Copier le rapport texte")
         self.b_copier.clicked.connect(self.copier_rapport)
         self.entete.ajouter(self.b_copier)
@@ -194,18 +271,26 @@ class PageDiagnostic(QWidget):
         lay.addWidget(self.c_tests)
         lay.addStretch()
         self.fil = None
-        self._tests_faits = False
 
         self.minuteur = QTimer(self)
         self.minuteur.timeout.connect(self.mesurer)
         self.disk_tot = 0.0
         self.ram_tot = psutil.virtual_memory().total / 1024 ** 3
 
-    # Mesures uniquement quand la page est visible
+    # Mesures uniquement quand le diagnostic a été lancé et que la page est visible
     def showEvent(self, e):
         super().showEvent(e)
-        if not self._statique:
-            QTimer.singleShot(60, self.charger_statique)
+        if self.lance:
+            self.mesurer()
+            self.minuteur.start(1000)
+
+    def lancer(self):
+        """Bouton « Lancer le diagnostic » (ou « Relancer ») : lecture du matériel en arrière-plan, puis tests réseau."""
+        if self.lecture and self.lecture.isRunning():
+            return
+        self.lance = True
+        self.pile.setCurrentIndex(1)
+        self.charger_statique()
         self.mesurer()
         self.minuteur.start(1000)
 
@@ -218,69 +303,47 @@ class PageDiagnostic(QWidget):
         self.fil = TestsReseau(gw if re.match(r"^\d+\.\d+\.\d+\.\d+$", gw) else None,
                                core.charger_config().get("url_portail", ""), self)
         self.fil.resultat.connect(lambda cle, ok, detail: self.lignes_tests[cle].definir(ok, detail))
-        self.fil.finished.connect(lambda: self.b_tests.setEnabled(True))
-        self.b_tests.setEnabled(False)
-        self._tests_faits = True
+        self.fil.finished.connect(self._maj_boutons)
         self.fil.start()
+        self._maj_boutons()
 
     def hideEvent(self, e):
         super().hideEvent(e)
         self.minuteur.stop()
 
     def charger_statique(self):
-        self._statique = True
-        QTimer.singleShot(0, lambda: self._tests_faits or self.lancer_tests())
-        QApplication.setOverrideCursor(Qt.WaitCursor)
-        try:
-            self.hostname = socket.gethostname()
-            self.v_host.setText(self.hostname)
-            self.os_nom = f"{platform.system()} {platform.release()}"
-            self.v_os.setText(self.os_nom)
-            mac = f"{uuid.getnode():012X}"
-            self.mac = "-".join(mac[i:i + 2] for i in range(0, 12, 2))
-            self.v_mac.setText(self.mac)
-            self.v_ram_tot.setText(f"{self.ram_tot:.1f} Go")
-            self.v_modele.setText("PC générique")
-            self.v_gw.setText("Inconnue")
-            self.v_gpu.setText("Non détectée")
-            self.v_disk_type.setText("Type inconnu")
-            self.v_cpu.setText(platform.processor() or "Inconnu")
-            try:
-                import wmi
-                w = wmi.WMI()
-                try:
-                    cs = w.Win32_ComputerSystem()[0]
-                    self.v_modele.setText(f"{cs.Manufacturer} {cs.Model}".strip() or "PC générique")
-                except Exception:
-                    pass
-                try:
-                    for a in w.Win32_NetworkAdapterConfiguration(IPEnabled=True):
-                        if a.DefaultIPGateway:
-                            self.v_gw.setText(a.DefaultIPGateway[0])
-                            break
-                except Exception:
-                    pass
-                try:
-                    cpu = w.Win32_Processor()[0]
-                    self.v_cpu.setText(nettoyer_cpu(cpu.Name))
-                    self.v_coeurs.setText(f"{cpu.NumberOfCores} cœurs, {cpu.NumberOfLogicalProcessors} threads")
-                except Exception:
-                    pass
-                try:
-                    self.v_gpu.setText(w.Win32_VideoController()[0].Name.strip().replace("(R)", "").replace("(TM)", ""))
-                except Exception:
-                    pass
-                try:
-                    ld = w.query("SELECT * FROM Win32_LogicalDisk WHERE DeviceID='C:'")[0]
-                    for part in ld.associators("Win32_LogicalDiskToPartition"):
-                        for disk in part.associators("Win32_DiskDriveToDiskPartition"):
-                            self.v_disk_type.setText(self.type_disque(wmi, disk))
-                except Exception:
-                    pass
-            except Exception:
-                pass
-        finally:
-            QApplication.restoreOverrideCursor()
+        self.hostname = socket.gethostname()
+        self.v_host.setText(self.hostname)
+        self.os_nom = f"{platform.system()} {platform.release()}"
+        self.v_os.setText(self.os_nom)
+        mac = f"{uuid.getnode():012X}"
+        self.mac = "-".join(mac[i:i + 2] for i in range(0, 12, 2))
+        self.v_mac.setText(self.mac)
+        self.v_ram_tot.setText(f"{self.ram_tot:.1f} Go")
+        for v in (self.v_modele, self.v_gw, self.v_gpu, self.v_disk_type, self.v_cpu, self.v_coeurs):
+            v.setText("Lecture…")
+        for l in self.lignes_tests.values():
+            l.definir("attente", "")
+        self.lecture = LectureMateriel(self)
+        self.lecture.fini.connect(self._materiel_lu)
+        self._maj_boutons()
+        self.lecture.start()
+
+    def _materiel_lu(self, res):
+        self.v_modele.setText(res.get("modele") or "PC générique")
+        self.v_gw.setText(res.get("passerelle") or "Inconnue")
+        self.v_cpu.setText(res.get("cpu") or platform.processor() or "Inconnu")
+        self.v_coeurs.setText(res.get("coeurs") or f"{psutil.cpu_count(logical=False) or '?'} cœurs, "
+                                                   f"{psutil.cpu_count() or '?'} threads")
+        self.v_gpu.setText(res.get("gpu") or "Non détectée")
+        self.v_disk_type.setText(res.get("disque") or "Type inconnu")
+        self._maj_boutons()
+        self.lancer_tests()
+
+    def _maj_boutons(self):
+        occupe = bool((self.lecture and self.lecture.isRunning()) or (self.fil and self.fil.isRunning()))
+        self.b_relancer.setEnabled(not occupe)
+        self.b_tests.setEnabled(not occupe)
 
     @staticmethod
     def type_disque(wmi, disk):
@@ -359,10 +422,11 @@ Alimentation : {self.v_batt.text()} ({self.c_batt.jauge.texte})
         toast(self, "Rapport copié dans le presse-papier")
 
     def imprimer(self):
-        self.rapport_pdf()
+        if self.lance:
+            self.rapport_pdf()
 
     def actualiser_tout(self):
-        self.lancer_tests()
+        self.lancer()
 
     def rapport_pdf(self):
         sections = [

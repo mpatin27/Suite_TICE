@@ -122,6 +122,19 @@ class PagePrets(QWidget):
         self.recherche = ChampRecherche("Rechercher")
         self.recherche.textChanged.connect(self.actualiser)
         barre.addWidget(self.recherche, 1)
+        self.f_retard = bouton("En retard", "horloge", "puce", couleur_icone=T.ORANGE,
+                               tooltip=f"Seulement les prêts dont la date prévue est dépassée, ou sortis depuis plus de "
+                                       f"{core.SEUIL_RELANCE_JOURS} jours sans date prévue")
+        self.f_retard.setCheckable(True)
+        self.f_retard.toggled.connect(lambda _c: self.actualiser())
+        self.f_retard.hide()
+        self.b_relancer = bouton("Relancer les retards", "mail", "secondaire",
+                                 tooltip="Préparer un mail de relance par emprunteur en retard")
+        self.b_relancer.clicked.connect(self.relancer_retards)
+        self.b_relancer.setMinimumWidth(self.b_relancer.sizeHint().width())
+        self.b_relancer.hide()
+        self.entete.actions.insertWidget(0, self.b_relancer)
+        self.entete.actions.insertWidget(0, self.f_retard)
         # Actions de l'inventaire : dans l'en-tête, visibles seulement sur l'onglet Inventaire
         self.b_etiquettes = bouton("Étiquettes", "code_barres", "secondaire",
                                    tooltip="Imprimer les étiquettes à code-barres de tout l'inventaire (Ctrl+P)")
@@ -252,6 +265,8 @@ class PagePrets(QWidget):
         self.pile.setCurrentIndex(i)
         self.b_article.setVisible(i == 2)
         self.b_etiquettes.setVisible(i == 2)
+        self.f_retard.setVisible(i == 0 and bool(getattr(self, "retards", None)))
+        self.b_relancer.setVisible(i == 0 and bool(getattr(self, "retards", None)))
         self.recherche.setPlaceholderText("Rechercher")
 
     # ---- raccourcis communs ----
@@ -360,10 +375,19 @@ class PagePrets(QWidget):
         termes = core.normaliser_nom(self.recherche.text())
         filtres = [p for p in prets if not termes or termes in core.normaliser_nom(
             f"{p['emprunteur']} {p['materiel']} {p['commentaire']} {p.get('exemplaire', '')} {p.get('email', '')}")]
-        en_cours = [p for p in filtres if p["statut"] == "En cours"]
+        self.retards = core.prets_en_retard(prets)
+        ids_retard = {p["id"] for p in self.retards}
+        en_cours = [p for p in filtres if p["statut"] == "En cours" and (not self.f_retard.isChecked() or p["id"] in ids_retard)]
         rendus = [p for p in filtres if p["statut"] == "Rendu"]
         total_cours = sum(1 for p in prets if p["statut"] == "En cours")
-        self.entete.sous_titre.setText(core.nb(total_cours, "prêt en cours", "prêts en cours") if total_cours else "Aucun matériel sorti")
+        sous_titre = core.nb(total_cours, "prêt en cours", "prêts en cours") if total_cours else "Aucun matériel sorti"
+        if self.retards:
+            sous_titre += f", dont {len(self.retards)} en retard"
+        self.entete.sous_titre.setText(sous_titre)
+        self.f_retard.setText(f"En retard  {len(self.retards)}" if self.retards else "En retard")
+        self.f_retard.setMinimumWidth(self.f_retard.sizeHint().width())
+        self.b_relancer.setVisible(self.onglets.index() == 0 and bool(self.retards))
+        self.f_retard.setVisible(self.onglets.index() == 0 and (bool(self.retards) or self.f_retard.isChecked()))
         self.onglets.renommer(0, f"En cours  {len(en_cours)}")
         self.onglets.renommer(1, f"Rendus  {len(rendus)}")
         self.onglets.renommer(2, f"Inventaire  {len(articles)}")
@@ -410,6 +434,11 @@ class PagePrets(QWidget):
             b_rendu.clicked.connect(lambda _c, x=p: self.rendre(x))
             t.setCellWidget(r, 5, _cellule_actions(b_bon, b_mail, b_rendu))
         self.p_cours.setCurrentIndex(0 if en_cours else 1)
+        vide_cours = self.p_cours.widget(1)
+        if self.f_retard.isChecked():
+            vide_cours.texte.setText("Aucun prêt en retard.")
+        else:
+            vide_cours.texte.setText("Tout le matériel est rentré.")
 
         t = self.t_rendus
         t.setRowCount(0)
@@ -512,11 +541,14 @@ class PagePrets(QWidget):
 
     def rendre(self, p):
         try:
-            core.marquer_rendu(p["id"])
+            trouve = core.marquer_rendu(p["id"])
         except OSError as e:
             erreur(self, "Mise à jour impossible", str(e))
             return
         self.actualiser()
+        if not trouve:
+            toast(self, "Ce prêt a été modifié depuis un autre poste : liste rechargée", "erreur")
+            return
 
         def annuler():
             try:
@@ -529,6 +561,28 @@ class PagePrets(QWidget):
 
     def relancer(self, p):
         webbrowser.open(core.mail_relance(p))
+
+    def relancer_retards(self):
+        """Un mail par emprunteur en retard (adresse connue), ouvert dans la messagerie du poste."""
+        messages, sans = core.relances_groupees(core.prets_en_retard())
+        if not messages and not sans:
+            toast(self, "Aucun prêt en retard", "info")
+            return
+        noms_sans = sorted({p["emprunteur"] for p in sans}, key=core.normaliser_nom)
+        detail_sans = ""
+        if noms_sans:
+            liste = ", ".join(noms_sans[:6]) + (f" et {core.nb(len(noms_sans) - 6, 'autre')}" if len(noms_sans) > 6 else "")
+            detail_sans = f"<br><br>Sans adresse mail, à relancer autrement : {core.esc(liste)}."
+        if not messages:
+            erreur(self, "Aucune adresse mail", "Aucun des prêts en retard n'a d'adresse mail." + detail_sans)
+            return
+        texte = (f"La messagerie va ouvrir {core.nb(len(messages), 'message', 'messages')} prêt"
+                 f"{'s' if len(messages) > 1 else ''} à envoyer, un par emprunteur.{detail_sans}")
+        if not confirmer(self, "Relancer les retards", texte, "Ouvrir les messages"):
+            return
+        for _email, lien, _n in messages:
+            webbrowser.open(lien)
+        toast(self, f"{core.nb(len(messages), 'message préparé', 'messages préparés')} dans la messagerie")
 
     def bon(self, p):
         core.assurer_dossier(core.P.bons)
@@ -545,52 +599,66 @@ class PagePrets(QWidget):
         d = DialogueArticle(self, article)
         if not d.exec_():
             return
-        articles = core.inventaire()
         nom = d.materiel.text().strip()
-        doublon = next((a for a in articles if core.normaliser_nom(a["materiel"]) == core.normaliser_nom(nom)
-                        and (article is None or a["id"] != article["id"])), None)
-        if doublon:
-            erreur(self, "Article déjà présent", f"« {nom} » est déjà dans l'inventaire : modifiez sa quantité.")
-            return
         code = d.code.text().strip().upper()
-        if code and any(a.get("code") == code and (article is None or a["id"] != article["id"]) for a in articles):
-            erreur(self, "Code déjà utilisé", f"Le code {code} est déjà celui d'un autre article.")
-            return
-        if article:
-            for a in articles:
-                if a["id"] == article["id"]:
-                    a.update(materiel=nom, quantite=d.quantite.value(), note=d.note.text().strip(), code=code)
-        else:
-            articles.append({"id": datetime.now().strftime("%Y%m%d%H%M%S%f"), "materiel": nom,
-                             "quantite": d.quantite.value(), "note": d.note.text().strip(), "code": code})
+        probleme = []
+
+        def op(articles):
+            autres = [a for a in articles if article is None or a["id"] != article["id"]]
+            if any(core.normaliser_nom(a["materiel"]) == core.normaliser_nom(nom) for a in autres):
+                probleme[:] = ["Article déjà présent", f"« {nom} » est déjà dans l'inventaire : modifiez sa quantité."]
+                return False
+            if code and any(a.get("code") == code for a in autres):
+                probleme[:] = ["Code déjà utilisé", f"Le code {code} est déjà celui d'un autre article."]
+                return False
+            valeurs = dict(materiel=nom, quantite=d.quantite.value(), note=d.note.text().strip(), code=code)
+            if article:
+                cible = next((a for a in articles if a["id"] == article["id"]), None)
+                if cible is None:
+                    probleme[:] = ["Article introuvable", "Cet article a été retiré de l'inventaire depuis un autre poste."]
+                    return False
+                cible.update(valeurs)
+            else:
+                articles.append({"id": datetime.now().strftime("%Y%m%d%H%M%S%f"), **valeurs})
+            return True
         try:
-            core.enregistrer_inventaire(articles)
+            ok = core.modifier_inventaire(op)
         except OSError as e:
             erreur(self, "Enregistrement impossible", str(e))
             return
         self.actualiser()
+        if not ok:
+            erreur(self, *probleme)
+            return
         toast(self, "Inventaire mis à jour")
 
     def supprimer_article(self, article):
-        articles = core.inventaire()
-        position = next((i for i, a in enumerate(articles) if a["id"] == article["id"]), len(articles))
+        def retirer(articles):
+            position = next((i for i, a in enumerate(articles) if a["id"] == article["id"]), None)
+            if position is None:
+                return False
+            del articles[position]
+            return position
         try:
-            core.enregistrer_inventaire([a for a in articles if a["id"] != article["id"]])
+            position = core.modifier_inventaire(retirer)
         except OSError as e:
             erreur(self, "Enregistrement impossible", str(e))
             return
         self.actualiser()
+        if position is False:
+            return
 
         def annuler():
-            actuels = core.inventaire()
-            if all(a["id"] != article["id"] for a in actuels):
-                actuels.insert(min(position, len(actuels)), article)
-                try:
-                    core.enregistrer_inventaire(actuels)
-                except OSError as e:
-                    erreur(self, "Enregistrement impossible", str(e))
-                    return
-                self.actualiser()
+            def remettre(articles):
+                if any(a["id"] == article["id"] for a in articles):
+                    return False
+                articles.insert(min(position, len(articles)), article)
+            try:
+                core.modifier_inventaire(remettre)
+            except OSError as e:
+                erreur(self, "Enregistrement impossible", str(e))
+                return
+            self.actualiser()
         toast_annulable(self, f"{article['materiel']} retiré de l'inventaire", annuler)
 
     def etiquettes(self, articles):

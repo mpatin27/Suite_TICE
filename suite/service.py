@@ -87,9 +87,10 @@ class ServiceBase(QObject):
 
     # ---- modifications (relues depuis le disque : sûres si la base est partagée) ----
     def _modifier(self, operation):
-        comptes = self.coffre.lire()
-        resultat = operation(comptes)
-        self.coffre.ecrire(comptes)
+        with core.verrou(core.P.db):
+            comptes = self.coffre.lire()
+            resultat = operation(comptes)
+            self.coffre.ecrire(comptes)
         self.comptes = comptes
         self.comptes_changes.emit()
         return resultat

@@ -237,13 +237,13 @@ class PageInterventions(QWidget):
         self.aide.setVisible(bool(lignes))
 
     # ------------------------------------------------------------------
-    def _enregistrer(self, liste):
+    def _enregistrer(self, operation):
+        """Modification relue et écrite sous verrou. Renvoie le résultat de l'opération, None en cas d'échec."""
         try:
-            core.enregistrer_tickets(liste)
-            return True
+            return core.modifier_tickets(operation)
         except OSError as e:
             erreur(self, "Enregistrement impossible", str(e))
-            return False
+            return None
 
     def ajouter(self):
         probleme = self.probleme.toPlainText().strip()
@@ -251,9 +251,8 @@ class PageInterventions(QWidget):
             self.probleme.setFocus()
             toast(self, "Décrivez le problème", "erreur")
             return
-        liste = core.tickets()
-        liste.append(core.nouveau_ticket(self.lieu.text().strip(), self.demandeur.text().strip(), probleme))
-        if not self._enregistrer(liste):
+        ticket = core.nouveau_ticket(self.lieu.text().strip(), self.demandeur.text().strip(), probleme)
+        if self._enregistrer(lambda liste: liste.append(ticket) or True) is None:
             return
         for w in (self.lieu, self.demandeur, self.probleme):
             w.clear()
@@ -262,16 +261,19 @@ class PageInterventions(QWidget):
         toast(self, "Intervention enregistrée")
 
     def _modifier(self, id_ticket, **valeurs):
-        liste = core.tickets()
-        for t in liste:
-            if t["id"] == id_ticket:
-                if "statut" in valeurs and valeurs["statut"] != t["statut"]:
-                    t["resolu"] = datetime.now().strftime("%d/%m/%Y") if valeurs["statut"] == "Résolu" else ""
-                t.update(valeurs)
-        if self._enregistrer(liste):
-            self.actualiser()
+        def op(liste):
+            t = next((t for t in liste if t["id"] == id_ticket), None)
+            if t is None:
+                return False
+            if "statut" in valeurs and valeurs["statut"] != t["statut"]:
+                t["resolu"] = datetime.now().strftime("%d/%m/%Y") if valeurs["statut"] == "Résolu" else ""
+            t.update(valeurs)
             return True
-        return False
+        resultat = self._enregistrer(op)
+        if resultat is False:
+            toast(self, "Cette intervention a été supprimée depuis un autre poste", "erreur")
+        self.actualiser()
+        return bool(resultat)
 
     def changer_statut(self, ticket, statut):
         ancien = ticket["statut"]
@@ -288,16 +290,22 @@ class PageInterventions(QWidget):
             toast(self, "Intervention modifiée")
 
     def supprimer(self, ticket):
-        liste = core.tickets()
-        position = next((i for i, t in enumerate(liste) if t["id"] == ticket["id"]), None)
-        if position is None or not self._enregistrer([t for t in liste if t["id"] != ticket["id"]]):
-            return
+        def op(liste):
+            position = next((i for i, t in enumerate(liste) if t["id"] == ticket["id"]), None)
+            if position is None:
+                return False
+            del liste[position]
+            return position
+        position = self._enregistrer(op)
         self.actualiser()
+        if position is None or position is False:
+            return
 
         def annuler():
-            actuelle = core.tickets()
-            if all(t["id"] != ticket["id"] for t in actuelle):
-                actuelle.insert(min(position, len(actuelle)), ticket)
-                if self._enregistrer(actuelle):
-                    self.actualiser()
+            def remettre(liste):
+                if any(t["id"] == ticket["id"] for t in liste):
+                    return False
+                liste.insert(min(position, len(liste)), ticket)
+            self._enregistrer(remettre)
+            self.actualiser()
         toast_annulable(self, "Intervention supprimée", annuler)

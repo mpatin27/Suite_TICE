@@ -155,6 +155,7 @@ class PageStatistiques(QWidget):
         defil = QScrollArea()
         defil.setWidgetResizable(True)
         defil.setFrameShape(QFrame.NoFrame)
+        defil.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         externe.addWidget(defil)
         contenu = QWidget()
         defil.setWidget(contenu)
@@ -168,15 +169,18 @@ class PageStatistiques(QWidget):
         self.entete.ajouter(self.periode)
         lay.addWidget(self.entete)
 
-        tuiles = QHBoxLayout()
+        tuiles = QGridLayout()
         tuiles.setSpacing(14)
+        coul_tk = T.MODULES["interventions"]["couleur"]
         self.t_attest = Tuile("attestation", "attestations", T.MODULES["attestations"]["couleur"])
         self.t_prets = Tuile("pret", "prêts", T.MODULES["prets"]["couleur"])
         self.t_duree = Tuile("horloge", "durée moyenne d'un prêt", T.MODULES["prets"]["couleur"])
         self.t_retards = Tuile("alerte", "rendus après la date prévue", T.ORANGE)
-        for t in (self.t_attest, self.t_prets, self.t_duree, self.t_retards):
+        self.t_tickets = Tuile("outil", "interventions", coul_tk)
+        self.t_delai = Tuile("horloge", "délai moyen de résolution", coul_tk)
+        for i, t in enumerate((self.t_attest, self.t_prets, self.t_duree, self.t_tickets, self.t_delai, self.t_retards)):
             t.setCursor(Qt.ArrowCursor)
-            tuiles.addWidget(t)
+            tuiles.addWidget(t, i // 3, i % 3)
         lay.addLayout(tuiles)
 
         g = QGridLayout()
@@ -200,7 +204,14 @@ class PageStatistiques(QWidget):
         self.c_base = Carte("Comptes dans la base", "Situation actuelle", "base", T.MODULES["acl"]["couleur"])
         self.g_base = Classement(couleur, "Déverrouillez la base pour voir sa composition")
         self.c_base.corps.addWidget(self.g_base)
-        for i, c in enumerate((self.c_att_mois, self.c_pret_mois, self.c_classes, self.c_materiel, self.c_types, self.c_base)):
+        self.c_tk_mois = Carte("Interventions par mois", "Demandes saisies", "outil", coul_tk)
+        self.g_tk_mois = Colonnes(couleur, "intervention")
+        self.c_tk_mois.corps.addWidget(self.g_tk_mois)
+        self.c_lieux = Carte("Lieux les plus signalés", "Interventions", "outil", coul_tk)
+        self.g_lieux = Classement(couleur, "Aucune intervention")
+        self.c_lieux.corps.addWidget(self.g_lieux)
+        for i, c in enumerate((self.c_att_mois, self.c_pret_mois, self.c_tk_mois, self.c_lieux, self.c_classes,
+                               self.c_materiel, self.c_types, self.c_base)):
             c.corps.addStretch()
             g.addWidget(c, i // 2, i % 2)
         lay.addLayout(g)
@@ -228,6 +239,33 @@ class PageStatistiques(QWidget):
 
         self.g_att_mois.definir(par_mois(core.parse_date(i["date"]) for i in interv))
         self.g_pret_mois.definir(par_mois(core.parse_date(p["date"]) for p in prets))
+
+        try:
+            tickets = [t for t in core.tickets() if dans(core.parse_date(t["date"]))]
+        except OSError:
+            tickets = []
+        self.g_tk_mois.definir(par_mois(core.parse_date(t["date"]) for t in tickets))
+        lieux, noms_lieux = Counter(), {}
+        for t in tickets:
+            lieu = t["lieu"].strip() or "Lieu non précisé"
+            k = core.normaliser_nom(lieu)
+            lieux[k] += 1
+            noms_lieux.setdefault(k, lieu)
+        self.g_lieux.definir([(noms_lieux[k], n) for k, n in lieux.most_common(8)])
+        self.t_tickets.definir(len(tickets), "intervention" if len(tickets) <= 1 else "interventions")
+        delais = []
+        for t in tickets:
+            d, r = core.parse_date(t["date"]), core.parse_date(t.get("resolu", ""))
+            if t["statut"] == "Résolu" and d and r:
+                delais.append(max(0, (r.date() - d.date()).days))
+        ouvertes = sum(1 for t in tickets if t["statut"] != "Résolu")
+        if delais:
+            moy = sum(delais) / len(delais)
+            self.t_delai.definir("< 1 j" if moy < 0.5 else f"{moy:.1f} j".replace(".", ","), "délai moyen de résolution")
+        else:
+            self.t_delai.definir("–", "délai moyen de résolution")
+        self.t_delai.setToolTip(f"Sur {core.nb(len(delais), 'intervention résolue', 'interventions résolues')}"
+                                + (f", {core.nb(ouvertes, 'encore ouverte', 'encore ouvertes')}" if ouvertes else ""))
 
         eleves = [i for i in interv if "Élève" in i["type"]]
         classes = Counter(i["classe"].strip() or "Sans classe" for i in eleves)

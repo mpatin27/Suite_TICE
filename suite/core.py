@@ -17,11 +17,12 @@ import hashlib
 import secrets
 import tempfile
 import unicodedata
+from contextlib import contextmanager
 from datetime import datetime
 
 from cryptography.fernet import Fernet, InvalidToken
 
-VERSION = "5.2.1"
+VERSION = "5.3"
 APP_NAME = "Suite_TICE"
 
 __all__ = ["InvalidToken"]
@@ -119,6 +120,7 @@ class Chemins:
         self.journal = os.path.join(racine, "journal_acces.csv")
         self.rapports = os.path.join(racine, "Rapports_Diagnostic")
         self.tickets = os.path.join(racine, "suivi_interventions.csv")
+        self.signature = os.path.join(racine, "signature_service.png")   # apposée sur les documents
 
 
 P = Chemins()
@@ -180,6 +182,72 @@ def assurer_dossier(chemin):
 # Fichiers
 # ---------------------------------------------------------------------------
 
+class FichierOccupe(OSError):
+    """Un autre poste enregistre le même fichier et n'a pas rendu la main à temps."""
+
+
+ATTENTE_VERROU = 8.0       # secondes d'attente maximale d'un verrou tenu par un autre poste
+VERROU_PERIME = 60.0       # un verrou plus vieux vient d'un poste arrêté en cours d'écriture
+_verrous_tenus = {}        # chemin -> profondeur (le même processus peut reprendre son verrou)
+
+
+@contextmanager
+def verrou(chemin, attente=ATTENTE_VERROU, perime=VERROU_PERIME):
+    """
+    Accès exclusif à un fichier partagé entre plusieurs postes : un fichier « .verrou » est créé
+    à côté (création exclusive, sûre aussi sur un partage réseau) le temps de lire, modifier et réécrire.
+    """
+    cle = os.path.normcase(os.path.abspath(chemin))
+    if _verrous_tenus.get(cle):
+        _verrous_tenus[cle] += 1
+        try:
+            yield
+        finally:
+            _verrous_tenus[cle] -= 1
+        return
+    fichier = chemin + ".verrou"
+    os.makedirs(os.path.dirname(os.path.abspath(fichier)), exist_ok=True)
+    limite = time.monotonic() + attente
+    while True:
+        try:
+            fd = os.open(fichier, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(fichier) > perime:
+                    os.remove(fichier)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() > limite:
+                raise FichierOccupe(f"« {os.path.basename(chemin)} » est en cours d'enregistrement par {_proprietaire(fichier)}. "
+                                    "Réessayez dans quelques secondes.")
+            time.sleep(0.1)
+    try:
+        os.write(fd, f"{os.environ.get('COMPUTERNAME', '')};{os.environ.get('USERNAME', '')};{datetime.now():%d/%m/%Y %H:%M:%S}"
+                 .encode("utf-8"))
+    finally:
+        os.close(fd)
+    _verrous_tenus[cle] = 1
+    try:
+        yield
+    finally:
+        _verrous_tenus.pop(cle, None)
+        try:
+            os.remove(fichier)
+        except OSError:
+            pass
+
+
+def _proprietaire(fichier):
+    try:
+        with open(fichier, "r", encoding="utf-8") as f:
+            poste, utilisateur = (f.read().split(";") + ["", ""])[:2]
+        return f"le poste {poste}" + (f" ({utilisateur})" if utilisateur else "") if poste else "un autre poste"
+    except OSError:
+        return "un autre poste"
+
+
 def ecrire_atomique(chemin, donnees: bytes):
     """Écrit dans un fichier temporaire puis remplace : jamais de fichier à moitié écrit."""
     dossier = os.path.dirname(os.path.abspath(chemin))
@@ -190,7 +258,15 @@ def ecrire_atomique(chemin, donnees: bytes):
             f.write(donnees)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, chemin)
+        # Un autre poste peut être en train de lire le fichier : Windows refuse alors le remplacement un instant
+        for essai in range(20):
+            try:
+                os.replace(tmp, chemin)
+                break
+            except PermissionError:
+                if essai == 19:
+                    raise
+                time.sleep(0.1)
     except BaseException:
         try:
             os.remove(tmp)
@@ -238,12 +314,13 @@ def lire_csv(chemin):
 
 
 def ajouter_ligne_csv(chemin, entete, ligne):
-    nouveau = not os.path.exists(chemin)
-    with open(chemin, "a", newline="", encoding="utf-8-sig" if nouveau else "utf-8") as f:
-        w = csv.writer(f, delimiter=";")
-        if nouveau:
-            w.writerow(entete)
-        w.writerow(ligne)
+    with verrou(chemin):
+        nouveau = not os.path.exists(chemin)
+        with open(chemin, "a", newline="", encoding="utf-8-sig" if nouveau else "utf-8") as f:
+            w = csv.writer(f, delimiter=";")
+            if nouveau:
+                w.writerow(entete)
+            w.writerow(ligne)
 
 
 def ecrire_csv(chemin, entete, lignes):
@@ -251,7 +328,17 @@ def ecrire_csv(chemin, entete, lignes):
     w = csv.writer(tampon, delimiter=";")
     w.writerow(entete)
     w.writerows(lignes)
-    ecrire_atomique(chemin, tampon.getvalue().encode("utf-8-sig"))
+    with verrou(chemin):
+        ecrire_atomique(chemin, tampon.getvalue().encode("utf-8-sig"))
+
+
+def modifier_csv(chemin, entete, operation):
+    """Relit, modifie et réécrit un CSV sous verrou : la modification d'un autre poste n'est jamais écrasée."""
+    with verrou(chemin):
+        lignes = lire_csv(chemin)
+        resultat = operation(lignes)
+        ecrire_csv(chemin, entete, lignes)
+    return resultat
 
 
 # ---------------------------------------------------------------------------
@@ -365,9 +452,10 @@ class Coffre:
     def ecrire(self, comptes):
         if self.version != 2:
             raise RuntimeError("Migrer la base au format v2 avant d'écrire.")
-        sauvegarder_copie_base()
         donnees = json.dumps(comptes, ensure_ascii=False).encode("utf-8")
-        ecrire_atomique(P.db, MAGIC_V2 + base64.b64encode(self.sel) + b"\n" + self.fernet.encrypt(donnees))
+        with verrou(P.db):
+            sauvegarder_copie_base()
+            ecrire_atomique(P.db, MAGIC_V2 + base64.b64encode(self.sel) + b"\n" + self.fernet.encrypt(donnees))
 
 
 def sauvegarder_copie_base(nb_max=30):
@@ -700,6 +788,16 @@ def etat_pret(p, maintenant=None):
 # ---- Inventaire du matériel prêtable (quantités) ----
 
 def inventaire():
+    res = _lire_inventaire()
+    if assurer_codes(res):
+        try:  # relu sous verrou : les codes sont ajoutés sans écraser une modification d'un autre poste
+            res = modifier_inventaire(lambda articles: articles)
+        except OSError:
+            pass
+    return res
+
+
+def _lire_inventaire():
     res = []
     for l in lire_csv(P.inventaire):
         if len(l) >= 3:
@@ -709,11 +807,6 @@ def inventaire():
                 qte = 0
             res.append({"id": l[0], "materiel": l[1], "quantite": qte, "note": l[3] if len(l) > 3 else "",
                         "code": l[4].strip().upper() if len(l) > 4 else ""})
-    if assurer_codes(res):
-        try:
-            enregistrer_inventaire(res)
-        except OSError:
-            pass
     return res
 
 
@@ -721,6 +814,16 @@ def enregistrer_inventaire(articles):
     assurer_codes(articles)
     ecrire_csv(P.inventaire, ENTETE_INVENTAIRE,
                [[a["id"], a["materiel"], str(a["quantite"]), a.get("note", ""), a.get("code", "")] for a in articles])
+
+
+def modifier_inventaire(operation):
+    """operation(articles) modifie la liste relue sous verrou ; renvoyer False annule l'enregistrement."""
+    with verrou(P.inventaire):
+        articles = _lire_inventaire()
+        resultat = operation(articles)
+        if resultat is not False:
+            enregistrer_inventaire(articles)
+    return resultat
 
 
 # ---- Codes des exemplaires (étiquettes à code-barres) ----
@@ -802,22 +905,26 @@ def disponibilites(articles=None, liste_prets=None):
 
 
 def _changer_statut(id_pret, statut, date_retour):
-    lignes = lire_csv(P.prets)
-    for l in lignes:
-        if l and l[0] == id_pret:
-            while len(l) < len(ENTETE_PRETS):
-                l.append("")
-            l[4] = statut
-            l[5] = date_retour
-    ecrire_csv(P.prets, ENTETE_PRETS, lignes)
+    """Renvoie False si le prêt n'existe plus (supprimé depuis un autre poste)."""
+    def op(lignes):
+        trouve = False
+        for l in lignes:
+            if l and l[0] == id_pret:
+                while len(l) < len(ENTETE_PRETS):
+                    l.append("")
+                l[4] = statut
+                l[5] = date_retour
+                trouve = True
+        return trouve
+    return modifier_csv(P.prets, ENTETE_PRETS, op)
 
 
 def marquer_rendu(id_pret):
-    _changer_statut(id_pret, "Rendu", datetime.now().strftime("%d/%m/%Y"))
+    return _changer_statut(id_pret, "Rendu", datetime.now().strftime("%d/%m/%Y"))
 
 
 def annuler_rendu(id_pret):
-    _changer_statut(id_pret, "En cours", "")
+    return _changer_statut(id_pret, "En cours", "")
 
 
 def mail_relance(p):
@@ -831,6 +938,40 @@ def mail_relance(p):
              f".\nMerci de le rapporter {echeance}" + (" : la date de retour prévue est dépassée" if prevu else "") +
              ".\n\nCordialement,\nLe service informatique")
     return f"mailto:{quote(p.get('email', ''), safe='@')}?subject={quote(sujet)}&body={quote(corps)}"
+
+
+def prets_en_retard(liste_prets=None, maintenant=None):
+    """Prêts en cours dont la date prévue est dépassée, ou sortis depuis plus de SEUIL_RELANCE_JOURS sans date."""
+    liste_prets = prets() if liste_prets is None else liste_prets
+    return [p for p in liste_prets if p["statut"] == "En cours" and etat_pret(p, maintenant)[1]]
+
+
+def relances_groupees(retards):
+    """
+    Un message par adresse mail, qui liste tout le matériel en retard de la personne.
+    Renvoie ([(email, lien mailto, nombre de prêts)], [prêts sans adresse]).
+    """
+    from urllib.parse import quote
+    par_adresse, sans = {}, []
+    for p in retards:
+        email = (p.get("email") or "").strip()
+        if email:
+            par_adresse.setdefault(email.lower(), []).append(p)
+        else:
+            sans.append(p)
+    messages = []
+    for groupe in par_adresse.values():
+        email = groupe[0]["email"].strip()
+        if len(groupe) == 1:
+            messages.append((email, mail_relance(groupe[0]), 1))
+            continue
+        lignes = "\n".join(f"- {p['materiel']}" + (f" (exemplaire {p['exemplaire']})" if p.get("exemplaire") else "")
+                           + f", emprunté le {p['date']}" for p in groupe)
+        corps = (f"Bonjour,\n\nVous avez emprunté au service informatique le matériel suivant :\n{lignes}\n\n"
+                 "Merci de le rapporter dès que possible.\n\nCordialement,\nLe service informatique")
+        messages.append((email, f"mailto:{quote(email, safe='@')}?subject={quote('Retour du matériel emprunté')}"
+                                f"&body={quote(corps)}", len(groupe)))
+    return messages, sans
 
 
 # ---- Suivi des interventions (tickets) ----
@@ -849,6 +990,16 @@ def enregistrer_tickets(liste):
     ecrire_csv(P.tickets, ENTETE_TICKETS,
                [[t["id"], t["date"], t["lieu"], t["demandeur"], t["probleme"], t["statut"], t.get("notes", ""),
                  t.get("resolu", "")] for t in liste])
+
+
+def modifier_tickets(operation):
+    """operation(liste) modifie la liste relue sous verrou ; renvoyer False annule l'enregistrement."""
+    with verrou(P.tickets):
+        liste = tickets()
+        resultat = operation(liste)
+        if resultat is not False:
+            enregistrer_tickets(liste)
+    return resultat
 
 
 def nouveau_ticket(lieu, demandeur, probleme, notes=""):

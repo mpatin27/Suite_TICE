@@ -164,6 +164,7 @@ QPushButton[variant="segment"]:checked {{ background: {SURFACE_HAUTE}; color: {T
 /* Étiquettes rapides (prêts) */
 QPushButton[variant="puce"] {{ background: {SURFACE}; color: {TEXTE_DOUX}; border: 1px solid {BORDURE_FORTE}; border-radius: 13px; padding: 4px 12px; font-size: 9pt; }}
 QPushButton[variant="puce"]:hover {{ color: {BLEU}; border-color: {BLEU}; background: {BLEU_DOUX}; }}
+QPushButton[variant="puce"]:checked {{ color: {ORANGE}; border-color: {ORANGE}; background: {ORANGE_DOUX}; font-weight: 600; }}
 
 /* ---- Tableaux ---- */
 QTableWidget {{

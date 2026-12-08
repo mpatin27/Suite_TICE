@@ -124,47 +124,180 @@ def fiches_cmil(comptes, chemin):
         sortie.close()
 
 
+SERVICE = "Service Informatique"
+ETABLISSEMENT = "Lycée François 1er"
+
+
+def signature_service():
+    """Image de la signature du Service Informatique (Paramètres), ou None si aucune n'est enregistrée."""
+    from PyQt5.QtGui import QImage
+    if not os.path.isfile(core.P.signature):
+        return None
+    img = QImage(core.P.signature)
+    return None if img.isNull() else img
+
+
+def _signature_data_uri():
+    import base64
+    try:
+        with open(core.P.signature, "rb") as f:
+            return "data:image/png;base64," + base64.b64encode(f.read()).decode("ascii")
+    except OSError:
+        return ""
+
+
+def preparer_signature(source):
+    """
+    Convertit une image (scan, photo, PNG) en signature prête à apposer : recadrée sur le trait,
+    fond blanc rendu transparent, 900 px de large au plus. Renvoie les octets PNG, ou None si illisible.
+    """
+    from PyQt5.QtCore import QBuffer, QByteArray, QIODevice, Qt
+    from PyQt5.QtGui import QImage, QColor
+    img = QImage(source)
+    if img.isNull():
+        return None
+    if img.width() > 900:
+        img = img.scaledToWidth(900, Qt.SmoothTransformation)
+    img = img.convertToFormat(QImage.Format_ARGB32)
+    gauche, haut, droite, bas = img.width(), img.height(), -1, -1
+    for y in range(img.height()):
+        for x in range(img.width()):
+            c = QColor.fromRgba(img.pixel(x, y))
+            clarte = (c.red() * 299 + c.green() * 587 + c.blue() * 114) // 1000
+            if c.alpha() < 20 or clarte > 225:                  # fond : transparent
+                img.setPixel(x, y, 0)
+                continue
+            if clarte > 170:                                    # bord du trait : adouci
+                c.setAlpha(min(c.alpha(), int(255 * (225 - clarte) / 55)))
+                img.setPixel(x, y, c.rgba())
+            gauche, haut, droite, bas = min(gauche, x), min(haut, y), max(droite, x), max(bas, y)
+    if droite < 0:
+        return None                                             # image vide
+    m = 6
+    img = img.copy(max(0, gauche - m), max(0, haut - m),
+                   min(img.width(), droite + m + 1) - max(0, gauche - m),
+                   min(img.height(), bas + m + 1) - max(0, haut - m))
+    tampon = QByteArray()
+    buf = QBuffer(tampon)
+    buf.open(QIODevice.WriteOnly)
+    img.save(buf, "PNG")
+    buf.close()
+    return bytes(tampon)
+
+
 def bon_de_pret(id_pret, date_pret, emprunteur, materiel, commentaire, chemin, prevu=""):
-    id_pret, date_pret, emprunteur, materiel, commentaire, prevu = (
-        esc(v) for v in (id_pret, date_pret, emprunteur, materiel, commentaire, prevu))
+    """Bon de prêt A4 : exemplaire du service en haut, exemplaire de l'emprunteur en bas, à découper."""
+    from PyQt5.QtCore import QRectF, QPointF, Qt
+    from PyQt5.QtGui import QPainter, QFont, QColor, QPen, QFontMetricsF
 
-    def exemplaire(titre):
-        ligne_com = (f"<tr><td width='32%' style='color: {DOUX};'>Note / état</td><td>{commentaire}</td></tr>"
-                     if commentaire else "")
-        ligne_prevu = (f"<tr><td width='32%' style='color: {DOUX};'>Retour prévu le</td><td><b>{prevu}</b></td></tr>"
-                       if prevu else "")
-        return f"""
-        <table width="100%" cellpadding="0" cellspacing="0" style="border: 1px solid #b2bec3; font-family: Segoe UI, Arial;">
-          <tr><td style="background-color: {BLEU}; padding: 10px 16px;">
-              <span style="color: white; font-size: 13pt; font-weight: bold;">Lycée François 1er</span><br>
-              <span style="color: white; font-size: 9.5pt;">Bon de prêt de matériel informatique</span></td>
-              <td align="right" style="background-color: {BLEU}; padding: 10px 16px; color: white; font-size: 8.5pt;">
-              <b>{titre}</b><br>Réf. {id_pret}</td></tr>
-          <tr><td colspan="2" style="padding: 12px 18px;">
-            <table width="100%" cellpadding="4" cellspacing="0" style="font-size: 10.5pt;">
-              <tr><td width="32%" style="color: {DOUX};">Date du prêt</td><td>{date_pret}</td></tr>
-              <tr><td width="32%" style="color: {DOUX};">Emprunteur</td><td style="font-size: 12pt;"><b>{emprunteur}</b></td></tr>
-              <tr><td width="32%" style="color: {DOUX};">Matériel prêté</td><td style="font-size: 12pt; color: {ROUGE};"><b>{materiel}</b></td></tr>
-              {ligne_prevu}
-              {ligne_com}
-            </table></td></tr>
-          <tr><td colspan="2" style="padding: 0 18px 10px 18px;">
-            <table width="100%" cellpadding="8" cellspacing="0" style="background-color: #f4f6f9;">
-              <tr><td style="font-size: 9pt; color: {TEXTE};">Je soussigné(e) reconnais avoir reçu le matériel désigné
-              ci-dessus en bon état de fonctionnement et m'engage à le restituer au service informatique dès la fin
-              de son utilisation.</td></tr></table></td></tr>
-          <tr><td width="50%" align="center" style="padding: 6px 0 34px 0; font-size: 9.5pt;"><b>Visa du service informatique</b></td>
-              <td width="50%" align="center" style="padding: 6px 0 34px 0; font-size: 9.5pt;"><b>Signature de l'emprunteur</b><br>
-              <span style="color: {DOUX}; font-size: 8.5pt;">précédée de « Lu et approuvé »</span></td></tr>
-        </table>"""
+    printer = QPrinter(QPrinter.HighResolution)
+    printer.setOutputFormat(QPrinter.PdfFormat)
+    printer.setOutputFileName(chemin)
+    printer.setPageSize(QPrinter.A4)
+    printer.setFullPage(True)
+    printer.setDocName(f"Bon de prêt {emprunteur}")
+    mm = printer.resolution() / 25.4
+    signature = signature_service()
+    trait, filet, fond_doux = QColor("#c9d1d9"), QColor("#e3e8ee"), QColor("#f3f6f9")
 
-    html = f"""<html><body>{exemplaire("Exemplaire service informatique")}
-        <table width="100%" cellpadding="0" cellspacing="0" style="margin: 16px 0;"><tr>
-          <td width="22"><img src="ciseaux" width="16" height="16"></td>
-          <td style="color: #b2bec3; font-size: 9pt;">- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -</td>
-        </tr></table>
-        {exemplaire("Exemplaire emprunteur")}</body></html>"""
-    return _imprimer_html(html, chemin, 12, {"ciseaux": icons.image("ciseaux", "#95a1ac", 64)})
+    def police(taille, gras=False, famille="Segoe UI"):
+        f = QFont(famille)
+        f.setPointSizeF(taille)
+        f.setBold(gras)
+        return f
+
+    def texte(p, x, y, largeur, contenu, f, couleur=TEXTE, aligne=Qt.AlignLeft, lignes_max=2):
+        """Écrit un texte (retour à la ligne, coupé au-delà de lignes_max) ; renvoie sa hauteur."""
+        p.setFont(f)
+        p.setPen(QColor(couleur))
+        fm = QFontMetricsF(f, printer)
+        h_max = fm.lineSpacing() * lignes_max
+        r = fm.boundingRect(QRectF(0, 0, largeur, 10000), int(Qt.TextWordWrap | aligne), contenu)
+        h = min(r.height(), h_max)
+        if r.height() > h_max:                                  # trop long : dernière ligne élidée
+            contenu = fm.elidedText(contenu, Qt.ElideRight, largeur * lignes_max - fm.averageCharWidth() * 4)
+        p.drawText(QRectF(x, y, largeur, h + 1), int(Qt.TextWordWrap | aligne), contenu)
+        return h
+
+    def cadre(p, r, couleur_fond=None, couleur_trait=None, rayon=2.2):
+        p.setPen(QPen(couleur_trait, 0.25 * mm) if couleur_trait else Qt.NoPen)
+        p.setBrush(couleur_fond if couleur_fond else Qt.NoBrush)
+        p.drawRoundedRect(r, rayon * mm, rayon * mm)
+        p.setBrush(Qt.NoBrush)
+
+    def exemplaire(p, y0, titre):
+        x0, larg = 16 * mm, (210 - 32) * mm
+        # En-tête : établissement à gauche, titre du document à droite
+        texte(p, x0, y0, larg / 2, ETABLISSEMENT, police(12, True))
+        texte(p, x0, y0 + 5.6 * mm, larg / 2, SERVICE, police(9), DOUX)
+        texte(p, x0 + larg / 2, y0 - 1 * mm, larg / 2, "Bon de prêt de matériel", police(17, True), aligne=Qt.AlignRight)
+        texte(p, x0 + larg / 2, y0 + 7 * mm, larg / 2, titre, police(8.5, True), BLEU, aligne=Qt.AlignRight)
+        y = y0 + 13.5 * mm
+        p.fillRect(QRectF(x0, y, larg, 0.7 * mm), QColor(BLEU))
+        y += 6 * mm
+
+        # Emprunteur et matériel à gauche ; dates à droite
+        g = larg * 0.62
+        texte(p, x0, y, g, "Emprunteur", police(8), DOUX)
+        h = texte(p, x0, y + 4.2 * mm, g - 6 * mm, emprunteur, police(14, True))
+        y_mat = y + 4.2 * mm + h + 4 * mm
+        texte(p, x0, y_mat, g, "Matériel prêté", police(8), DOUX)
+        h = texte(p, x0, y_mat + 4.2 * mm, g - 6 * mm, materiel, police(14, True), BLEU)
+        y_fin_g = y_mat + 4.2 * mm + h
+
+        xd, ld = x0 + g, larg - g
+        for i, (lib, val) in enumerate((("Date du prêt", date_pret),
+                                         ("Retour prévu le", prevu) if prevu else
+                                         ("Retour", "À la fin de l'utilisation"))):
+            r = QRectF(xd, y + i * 15 * mm, ld, 12.5 * mm)
+            cadre(p, r, fond_doux)
+            texte(p, r.x() + 4 * mm, r.y() + 2 * mm, ld - 8 * mm, lib, police(8), DOUX)
+            texte(p, r.x() + 4 * mm, r.y() + 6 * mm, ld - 8 * mm, val, police(11 if prevu or i == 0 else 9.5, True), lignes_max=1)
+        y = max(y_fin_g, y + 27.5 * mm) + 5 * mm
+
+        if commentaire:
+            texte(p, x0, y, 40 * mm, "Note, état du matériel", police(8), DOUX)
+            h = texte(p, x0 + 40 * mm, y, larg - 40 * mm, commentaire, police(9.5))
+            y += max(h, 4 * mm) + 4 * mm
+
+        p.fillRect(QRectF(x0, y, larg, 0.25 * mm), filet)
+        y += 3.5 * mm
+        h = texte(p, x0, y, larg,
+                  "Je soussigné(e) reconnais avoir reçu le matériel désigné ci-dessus en bon état de fonctionnement "
+                  "et m'engage à le restituer au Service Informatique à la date prévue, ou dès la fin de son utilisation.",
+                  police(8.5), TEXTE, lignes_max=3)
+        y += h + 4 * mm
+
+        # Signatures
+        haut_sig, ecart = 30 * mm, 6 * mm
+        ls = (larg - ecart) / 2
+        r_srv = QRectF(x0, y, ls, haut_sig)
+        r_emp = QRectF(x0 + ls + ecart, y, ls, haut_sig)
+        for r in (r_srv, r_emp):
+            cadre(p, r, None, trait)
+        texte(p, r_srv.x() + 4 * mm, r_srv.y() + 2.5 * mm, ls - 8 * mm, f"{SERVICE}, le {date_pret}", police(8.5, True))
+        texte(p, r_emp.x() + 4 * mm, r_emp.y() + 2.5 * mm, ls - 8 * mm, "Signature de l'emprunteur", police(8.5, True))
+        texte(p, r_emp.x() + 4 * mm, r_emp.y() + 6.5 * mm, ls - 8 * mm, "précédée de « Lu et approuvé »", police(7.5), DOUX)
+        zone = QRectF(r_srv.x() + 4 * mm, r_srv.y() + 8 * mm, ls - 8 * mm, haut_sig - 10 * mm)
+        if signature is not None:
+            echelle = min(zone.width() / signature.width(), zone.height() / signature.height())
+            w, hh = signature.width() * echelle, signature.height() * echelle
+            p.drawImage(QRectF(zone.center().x() - w / 2, zone.center().y() - hh / 2, w, hh), signature)
+        texte(p, x0, r_srv.bottom() + 2 * mm, larg, f"Réf. {id_pret}", police(7, famille="Consolas"), DOUX,
+              aligne=Qt.AlignRight, lignes_max=1)
+
+    p = QPainter(printer)
+    try:
+        exemplaire(p, 14 * mm, "Exemplaire du Service Informatique")
+        # Ligne de découpe au milieu de la page
+        y = 148.5 * mm
+        p.setPen(QPen(QColor("#a4afba"), 0.25 * mm, Qt.DashLine))
+        p.drawLine(QPointF(20 * mm, y), QPointF(194 * mm, y))
+        p.drawImage(QRectF(13.5 * mm, y - 2.6 * mm, 5.2 * mm, 5.2 * mm), icons.image("ciseaux", "#8d99a6", 96))
+        exemplaire(p, y + 10.5 * mm, "Exemplaire de l'emprunteur")
+    finally:
+        p.end()
+    return chemin
 
 
 class GenerateurAttestation(QObject):
@@ -190,6 +323,11 @@ class GenerateurAttestation(QObject):
             </div>"""
         # Fonction de remplacement : les « \\ » de la saisie ne sont pas interprétés par re.sub
         html = re.sub(r'<div class="fields">[\s\S]*?</div>', lambda _m: champs, html, count=1)
+        image = _signature_data_uri() if signature_service() is not None else ""
+        bloc = (f'<div style="text-align: center; margin-top: 6px;">'
+                + (f'<img src="{image}" style="max-width: 70%; max-height: 72px;"><br>' if image else '<br><br><br><br>')
+                + f'<span style="font-size: 9pt;">{SERVICE}, {ETABLISSEMENT}<br>le {esc(date_demande) or datetime.now().strftime("%d/%m/%Y")}</span></div>')
+        html = html.replace("<!--signature_service-->", bloc)
         html = html.replace("</head>", """<style> body { zoom: 0.9; margin: 0 auto; padding-top: 30mm;
             padding-left: 25mm; padding-right: 25mm; max-width: 195mm; } </style></head>""")
         self.page = QWebEnginePage(self)

@@ -6,8 +6,8 @@ from datetime import datetime
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QFileDialog, QScrollArea, QFrame, QCheckBox
 
-from .. import core, theme as T
-from PyQt5.QtWidgets import QTableWidget, QTableWidgetItem
+from .. import core, pdf, theme as T
+from PyQt5.QtWidgets import QTableWidget, QTableWidgetItem, QApplication
 
 from ..widgets import (Carte, EnTetePage, bouton, toast, erreur, information, DialoguePin, DialogueBase,
                        configurer_table, EtatVide, Segments)
@@ -82,6 +82,34 @@ class PageParametres(QWidget):
         c.corps.addLayout(h)
         colonne.addWidget(c)
 
+        # Signature
+        c = Carte("Signature des documents", "Apposée automatiquement sur les attestations et les bons de prêt",
+                  "attestation", T.MODULES["attestations"]["couleur"])
+        h = QHBoxLayout()
+        self.apercu_sig = QLabel()
+        self.apercu_sig.setFixedSize(220, 84)
+        self.apercu_sig.setAlignment(Qt.AlignCenter)
+        self.apercu_sig.setStyleSheet("background: #ffffff; border: 1px solid %s; border-radius: 8px; color: #8d99a6;" % T.BORDURE)
+        h.addWidget(self.apercu_sig)
+        v = QVBoxLayout()
+        self.lbl_sig = QLabel()
+        self.lbl_sig.setWordWrap(True)
+        self.lbl_sig.setObjectName("Discret")
+        v.addWidget(self.lbl_sig)
+        hb = QHBoxLayout()
+        b = bouton("Choisir une image", "dossier", "secondaire",
+                   tooltip="Scan ou photo de la signature (ou du tampon) sur fond blanc : le fond est retiré automatiquement")
+        b.clicked.connect(self.choisir_signature)
+        self.b_retirer_sig = bouton("Retirer", "corbeille", "fantome")
+        self.b_retirer_sig.clicked.connect(self.retirer_signature)
+        hb.addWidget(b)
+        hb.addWidget(self.b_retirer_sig)
+        hb.addStretch()
+        v.addLayout(hb)
+        h.addLayout(v, 1)
+        c.corps.addLayout(h)
+        colonne.addWidget(c)
+
         # Portail
         c = Carte("Portail interventions", "Adresse du registre web ouvert depuis le menu", "portail", T.MODULES["portail"]["couleur"])
         h = QHBoxLayout()
@@ -152,6 +180,10 @@ class PageParametres(QWidget):
         b_aide = bouton("Raccourcis clavier", "clavier", "fantome", raccourci="F1")
         b_aide.clicked.connect(self.fenetre.aide_raccourcis)
         h.addWidget(b_aide)
+        b_diag = bouton("Copier le diagnostic", "copier", "fantome",
+                        tooltip="Copie la version, le système et les dernières erreurs du journal, pour signaler un problème")
+        b_diag.clicked.connect(self.copier_diagnostic)
+        h.addWidget(b_diag)
         h.addStretch()
         c.corps.addLayout(h)
         self.c_beta = QCheckBox("Recevoir aussi les préversions (pour tester une version avant de la déployer partout)")
@@ -176,6 +208,7 @@ class PageParametres(QWidget):
 
     def actualiser(self):
         self.lbl_dossier.setText(core.P.racine)
+        self._actualiser_signature()
         self.b_defaut.setVisible(bool(core.charger_config().get("dossier_donnees")))
         self.url.setText(core.charger_config().get("url_portail", ""))
         ouverte = self.service.est_deverrouillee()
@@ -190,6 +223,59 @@ class PageParametres(QWidget):
         self.lbl_secu.setText(texte)
         self.b_pin.setEnabled(ouverte)
         self.b_verrou.setEnabled(ouverte)
+
+    def _actualiser_signature(self):
+        from PyQt5.QtGui import QPixmap
+        img = pdf.signature_service()
+        if img is None:
+            self.apercu_sig.setPixmap(QPixmap())
+            self.apercu_sig.setText("Aucune image")
+            self.lbl_sig.setText("Sans image, les documents portent la mention « Service Informatique » et la date, "
+                                 "et la place reste libre pour signer à la main.")
+        else:
+            self.apercu_sig.setPixmap(QPixmap.fromImage(img).scaled(200, 70, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            self.lbl_sig.setText("Enregistrée dans le dossier des données : tous les postes qui le partagent "
+                                 "l'apposent sur leurs documents.")
+        self.b_retirer_sig.setVisible(img is not None)
+
+    def choisir_signature(self):
+        source, _f = QFileDialog.getOpenFileName(self, "Image de la signature", os.path.expanduser("~"),
+                                                 "Images (*.png *.jpg *.jpeg *.bmp)")
+        if not source:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            donnees = pdf.preparer_signature(source)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not donnees:
+            erreur(self, "Image inutilisable", "Cette image est illisible ou ne contient aucun trait sur fond clair.")
+            return
+        try:
+            core.ecrire_atomique(core.P.signature, donnees)
+        except OSError as e:
+            erreur(self, "Enregistrement impossible", str(e))
+            return
+        self._actualiser_signature()
+        toast(self, "Signature enregistrée")
+
+    def retirer_signature(self):
+        try:
+            os.remove(core.P.signature)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            erreur(self, "Suppression impossible", str(e))
+            return
+        self._actualiser_signature()
+        toast(self, "Signature retirée")
+
+    def copier_diagnostic(self):
+        from .. import erreurs
+        QApplication.clipboard().setText(erreurs.diagnostic())
+        n = len(erreurs.dernieres())
+        toast(self, "Diagnostic copié" + (f" avec {core.nb(n, 'erreur récente', 'erreurs récentes')}" if n
+                                          else " : aucune erreur enregistrée sur ce poste"), "info")
 
     def _option(self, cle, valeur):
         cfg = core.charger_config()

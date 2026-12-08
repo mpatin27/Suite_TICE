@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 from datetime import datetime, timedelta
 
 import pytest
@@ -163,3 +164,86 @@ def test_tous_les_modules_se_chargent():
         for m in pkgutil.iter_modules(paquet.__path__):
             if m.name != "main":  # main charge QtWebEngine et choisit le thème au chargement
                 importlib.import_module(f"{paquet.__name__}.{m.name}")
+
+
+def test_verrou_entre_postes(monkeypatch):
+    chemin = core.P.prets
+    with core.verrou(chemin):
+        assert os.path.exists(chemin + ".verrou")
+        with core.verrou(chemin):          # le même poste reprend son verrou sans attendre
+            core.ajouter_pret("A", "Souris", "")
+        assert os.path.exists(chemin + ".verrou")
+    assert not os.path.exists(chemin + ".verrou")
+    with open(chemin + ".verrou", "w", encoding="utf-8") as f:
+        f.write("SALLE-B12;eleve;01/01/2026 08:00:00")
+    with pytest.raises(core.FichierOccupe, match="SALLE-B12"):
+        with core.verrou(chemin, attente=0.2):
+            pass
+    vieux = time.time() - core.VERROU_PERIME - 5
+    os.utime(chemin + ".verrou", (vieux, vieux))
+    with core.verrou(chemin, attente=0.2):    # verrou abandonné par un poste éteint : repris
+        pass
+    assert not os.path.exists(chemin + ".verrou")
+
+
+def test_modifier_csv_relit_sous_verrou():
+    id1 = core.ajouter_pret("A", "Souris", "")
+    id2 = core.ajouter_pret("B", "Clavier", "")
+    assert core.marquer_rendu(id1) is True
+    assert core.marquer_rendu("inexistant") is False
+    etats = {p["id"]: p["statut"] for p in core.prets()}
+    assert etats == {id1: "Rendu", id2: "En cours"}
+
+
+def test_prets_en_retard_et_relances_groupees():
+    hier = (datetime.now() - timedelta(days=1)).strftime("%d/%m/%Y")
+    demain = (datetime.now() + timedelta(days=1)).strftime("%d/%m/%Y")
+    core.ajouter_pret("PETIT Paul", "Câble HDMI", "", prevu=hier, email="p.petit@exemple.fr")
+    core.ajouter_pret("PETIT Paul", "Souris", "", prevu=hier, exemplaire="SOU-02", email="P.PETIT@exemple.fr ")
+    core.ajouter_pret("MARTIN Anne", "Clé USB", "", prevu=hier, email="a.martin@exemple.fr")
+    core.ajouter_pret("SANS Adresse", "Clavier", "", prevu=hier)
+    core.ajouter_pret("A L'HEURE", "Clavier", "", prevu=demain, email="x@exemple.fr")
+    retards = core.prets_en_retard()
+    assert len(retards) == 4
+    messages, sans = core.relances_groupees(retards)
+    assert [p["emprunteur"] for p in sans] == ["SANS Adresse"]
+    par_adresse = {m[0].lower(): m for m in messages}
+    assert set(par_adresse) == {"p.petit@exemple.fr", "a.martin@exemple.fr"}
+    assert par_adresse["p.petit@exemple.fr"][2] == 2
+    from urllib.parse import unquote
+    corps = unquote(par_adresse["p.petit@exemple.fr"][1])
+    assert "Câble HDMI" in corps and "exemplaire SOU-02" in corps
+
+
+def test_inventaire_modifie_sous_verrou():
+    core.enregistrer_inventaire([{"id": "1", "materiel": "Souris", "quantite": 2, "note": ""}])
+    assert core.modifier_inventaire(lambda a: False) is False       # annulé : rien d'écrit
+    core.modifier_inventaire(lambda a: a.append({"id": "2", "materiel": "Clavier", "quantite": 1, "note": "", "code": ""}))
+    assert [a["code"] for a in core.inventaire()] == ["SOU", "CLA"]
+
+
+def test_journal_des_erreurs():
+    from suite import erreurs
+    assert erreurs.dernieres() == []
+    try:
+        raise ValueError("panne simulée")
+    except ValueError:
+        erreurs._gerer(*sys.exc_info())       # sans QApplication : écrit seulement le journal
+    erreurs.ecrire("deuxième erreur")
+    dernieres = erreurs.dernieres()
+    assert len(dernieres) == 2 and "panne simulée" in dernieres[0] and "deuxième erreur" in dernieres[1]
+    texte = erreurs.diagnostic()
+    assert core.VERSION in texte and "panne simulée" in texte
+
+
+def test_code_source_sans_emoji():
+    import re
+    emoji = re.compile("[\U0001F300-\U0001FAFF☀-➿⬀-⯿️]")
+    racine = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "suite")
+    fautes = []
+    for d, _s, fichiers in os.walk(racine):
+        for f in fichiers:
+            if f.endswith((".py", ".html")):
+                if emoji.search(open(os.path.join(d, f), encoding="utf-8").read()):
+                    fautes.append(f)
+    assert not fautes

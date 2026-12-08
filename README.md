@@ -8,11 +8,11 @@ Outils Windows du service informatique (Python 3 / PyQt5), réunis dans une seul
 | Base ACL | Base chiffrée des comptes : import des PDF CMIL avec aperçu, impressions, exports, nettoyage de fin d'année |
 | Fiche utilisateur | Identifiants, documents, interventions et prêts d'une personne |
 | Attestations | Attestations de réinitialisation de mot de passe |
-| Prêts de matériel | Prêts avec date de retour facultative, bons de prêt, relance par mail, inventaire, étiquettes à code-barres et douchette |
-| Diagnostic PC | Matériel du poste, tests réseau, rapport PDF |
+| Prêts de matériel | Prêts avec date de retour facultative, bons de prêt, relance par mail (un message par emprunteur en retard), inventaire, étiquettes à code-barres et douchette |
+| Diagnostic PC | Matériel du poste, tests réseau, rapport PDF (lancé par un bouton) |
 | Interventions | Suivi des demandes de dépannage : à faire, en cours, résolues, avec notes |
-| Statistiques | Bilan par année scolaire : attestations et prêts par mois, classes, matériel |
-| Paramètres | Dossier des données, portail, code PIN, journal des accès, apparence, mises à jour |
+| Statistiques | Bilan par année scolaire : attestations, prêts et interventions par mois, classes, matériel, lieux, délai de résolution |
+| Paramètres | Dossier des données, signature du Service Informatique, portail, code PIN, journal des accès, apparence, mises à jour |
 
 `Ctrl+K` ouvre la recherche globale (comptes, prêts, interventions, attestations, actions) depuis n'importe quelle page, `F1` la liste des raccourcis clavier. Un PDF CMIL glissé sur la fenêtre est importé directement.
 
@@ -39,12 +39,13 @@ suite/
   douchette.py     lecture des étiquettes à code-barres
   code128.py       génération des codes-barres Code 128
   reglages.py      réglages propres au poste (fenêtre, colonnes)
+  erreurs.py       journal des erreurs inattendues et diagnostic à copier
   reseau.py        tests réseau du diagnostic
   mises_a_jour.py  vérification et téléchargement des nouvelles versions (GitHub Releases)
   barre_titre.py   barre de titre Windows aux couleurs de l'application (Windows 11)
   pages/           une page par outil
   ressources/      modèles HTML des attestations, icône
-tests/             tests sans interface, lancés par GitHub Actions
+tests/             tests du cœur et de l'interface (hors écran), lancés par GitHub Actions
 ```
 
 ## Développement
@@ -54,6 +55,8 @@ py -3 -m pip install -r requirements.txt pytest
 py -3 suite\main.py
 py -3 -m pytest tests
 ```
+
+Les tests de l'interface tournent hors écran (`QT_QPA_PLATFORM=offscreen`), sauf la génération d'attestation par QtWebEngine, qui a besoin d'un vrai écran : `$env:QT_QPA_PLATFORM="windows"; py -3 -m pytest tests` la teste aussi.
 
 En développement, les données sont écrites dans `donnees_dev\` (ignoré par git).
 
@@ -93,9 +96,12 @@ Par défaut, les données sont stockées dans le dossier d'installation (`%APPDA
 
 - `base_identifiants.enc` : la base chiffrée, et `Sauvegardes_Base\` : ses 30 dernières versions ;
 - `Archives_CMIL\`, `Attestations_Reset\`, `Bons_de_Pret\`, `Rapports_Diagnostic\` ;
-- `historique_imports.csv`, `historique_interventions.csv` (attestations), `suivi_interventions.csv` (page Interventions), `prets_materiel.csv`, `inventaire_materiel.csv`, `journal_acces.csv`.
+- `historique_imports.csv`, `historique_interventions.csv` (attestations), `suivi_interventions.csv` (page Interventions), `prets_materiel.csv`, `inventaire_materiel.csv`, `journal_acces.csv` ;
+- `signature_service.png` : la signature du Service Informatique apposée automatiquement sur les attestations et les bons de prêt (Paramètres, Signature des documents).
 
-**Base partagée par toute l'équipe** : dans Paramètres, choisissez un dossier réseau commun (clé `dossier_donnees` de `config_lobby.json`).
+**Base partagée par toute l'équipe** : dans Paramètres, choisissez un dossier réseau commun (clé `dossier_donnees` de `config_lobby.json`). Chaque enregistrement relit le fichier puis l'écrit sous verrou (fichier `.verrou` créé à côté le temps de l'écriture) : deux postes qui enregistrent en même temps n'écrasent jamais la modification de l'autre. Un verrou abandonné par un poste éteint en pleine écriture est repris au bout d'une minute.
+
+**Erreurs** : une erreur inattendue n'arrête pas l'application. Elle est notée dans `%LOCALAPPDATA%\Suite_TICE\erreurs.log` et une fenêtre propose « Copier le diagnostic » (aussi dans Paramètres, À propos).
 
 ## Sécurité
 

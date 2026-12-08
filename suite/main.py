@@ -442,6 +442,8 @@ def main():
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     if hasattr(QApplication, "setHighDpiScaleFactorRoundingPolicy"):
         QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    from suite import erreurs
+    erreurs.installer()
     app = QApplication(sys.argv)
     app.setApplicationName("Suite TICE")
     app.setFont(QFont(T.POLICE, 10))

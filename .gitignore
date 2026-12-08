@@ -31,3 +31,4 @@ config_lobby.json
 !Setup_exe/config_lobby.json
 .pytest_cache/
 notes_version.md
+*.verrou
