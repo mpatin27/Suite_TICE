@@ -22,7 +22,7 @@ from datetime import datetime
 
 from cryptography.fernet import Fernet, InvalidToken
 
-VERSION = "5.3"
+VERSION = "5.4"
 APP_NAME = "Suite_TICE"
 
 __all__ = ["InvalidToken"]

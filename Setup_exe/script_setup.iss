@@ -2,7 +2,7 @@
 ; Le dossier dist\Suite_TICE est produit par ..\build.ps1
 ; La CI (GitHub Actions) passe /DAppVersion=x.y depuis l'étiquette de version
 #ifndef AppVersion
-  #define AppVersion "5.3"
+  #define AppVersion "5.4"
 #endif
 
 [Setup]
@@ -21,11 +21,17 @@ UninstallDisplayIcon={app}\Suite_TICE.exe
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=yes
-; Installation dans le profil (%APPDATA%) comme en v4 : on garde le mode admin pour retrouver
-; l'entrée de désinstallation existante, et on coupe l'avertissement correspondant.
-UsedUserAreasWarning=no
-; Déploiement sans droits administrateur : Setup.exe /CURRENTUSER (voir DEPLOIEMENT.md)
+RestartApplications=no
+; L'application s'installe dans le profil (%APPDATA%) : aucun droit administrateur n'est nécessaire,
+; donc aucune demande d'autorisation Windows (UAC), ni à l'installation ni aux mises à jour.
+PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=commandline
+UsedUserAreasWarning=no
+; Installations faites avant la 5.4 en mode administrateur : leur entrée de désinstallation (HKLM)
+; et leurs raccourcis du menu Démarrer commun restent valables ; on n'en crée pas de doublons.
+Uninstallable=not AncienneInstallAdmin
+; Pendant l'installation, l'application refuse de démarrer (elle affiche « mise à jour en cours »)
+SetupMutex=SuiteTICE_Installation
 ; Les données (base, archives, historiques) créées après l'installation ne sont jamais supprimées
 ; par la désinstallation : seuls les fichiers installés ci-dessous le sont.
 
@@ -40,7 +46,6 @@ Type: files; Name: "{app}\Explorateur_TICE.exe"
 Type: files; Name: "{app}\Prets_TICE.exe"
 Type: files; Name: "{app}\icone_lobby.ico"
 Type: filesandordirs; Name: "{app}\_internal"
-Type: files; Name: "{userdesktop}\Suite TICE.lnk"
 
 [Files]
 Source: "dist\Suite_TICE\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -48,16 +53,58 @@ Source: "icone.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "config_lobby.json"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesntexist
 
 [Icons]
-Name: "{userdesktop}\Suite TICE"; Filename: "{app}\Suite_TICE.exe"; IconFilename: "{app}\Suite_TICE.exe"
-Name: "{group}\Suite TICE"; Filename: "{app}\Suite_TICE.exe"; IconFilename: "{app}\Suite_TICE.exe"
-Name: "{group}\Désinstaller la Suite TICE"; Filename: "{uninstallexe}"
+; Raccourcis réécrits sur place (même nom) : ils gardent leur position sur le Bureau.
+; AppUserModelID identique à celui de l'application (main.py) : la fenêtre ouverte se range sous
+; l'icône épinglée dans la barre des tâches au lieu d'en créer une seconde.
+; Bureau : créé à la première installation, puis seulement mis à jour s'il existe encore.
+Name: "{userdesktop}\Suite TICE"; Filename: "{app}\Suite_TICE.exe"; IconFilename: "{app}\Suite_TICE.exe"; AppUserModelID: "lycee.admin_tice.suite.5"; Check: RaccourciBureau
+Name: "{group}\Suite TICE"; Filename: "{app}\Suite_TICE.exe"; IconFilename: "{app}\Suite_TICE.exe"; AppUserModelID: "lycee.admin_tice.suite.5"; Check: not AncienneInstallAdmin
+Name: "{group}\Désinstaller la Suite TICE"; Filename: "{uninstallexe}"; Check: not AncienneInstallAdmin
 
 [Run]
 Filename: "{app}\Suite_TICE.exe"; Description: "Ouvrir la Suite TICE"; Flags: nowait postinstall skipifsilent
-; Mise à jour lancée depuis l'application (/SILENT) : on la rouvre automatiquement
-Filename: "{app}\Suite_TICE.exe"; Flags: nowait; Check: WizardSilent
+; Mise à jour lancée depuis l'application (/SILENT ou /VERYSILENT) : on la rouvre automatiquement.
+; --apres-maj : l'application attend la fin de l'installateur (SetupMutex) avant de démarrer.
+Filename: "{app}\Suite_TICE.exe"; Parameters: "--apres-maj"; Flags: nowait; Check: WizardSilent
 
 [Code]
+const
+  CLE_DESINSTALLATION = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{E2C05B0C-879D-4292-B33D-9CA59B58BEF5}_is1';
+
+var
+  DejaInstallee: Boolean;
+
+function SansBarreFinale(Chemin: String): String;
+begin
+  Result := RemoveBackslashUnlessRoot(Lowercase(Chemin));
+end;
+
+// Installation administrateur antérieure (avant la 5.4) dans ce même dossier ?
+function AncienneInstallAdmin: Boolean;
+var
+  Chemin, Dossier: String;
+begin
+  Result := False;
+  if IsAdminInstallMode then
+    exit;
+  Dossier := SansBarreFinale(ExpandConstant('{userappdata}\Suite_TICE'));
+  if RegQueryStringValue(HKLM32, CLE_DESINSTALLATION, 'InstallLocation', Chemin) and (SansBarreFinale(Chemin) = Dossier) then
+    Result := True
+  else if IsWin64 and RegQueryStringValue(HKLM64, CLE_DESINSTALLATION, 'InstallLocation', Chemin) and (SansBarreFinale(Chemin) = Dossier) then
+    Result := True;
+end;
+
+function InitializeSetup: Boolean;
+begin
+  DejaInstallee := FileExists(ExpandConstant('{userappdata}\Suite_TICE\Suite_TICE.exe'));
+  Result := True;
+end;
+
+function RaccourciBureau: Boolean;
+begin
+  Result := (not DejaInstallee) or FileExists(ExpandConstant('{userdesktop}\Suite TICE.lnk'));
+end;
+
 // Déploiement par script (GPO, WAPT) : Setup.exe /VERYSILENT /DOSSIER="\\serveur\partage" /PORTAIL="https://..."
 // écrit config_lobby.json avec ces valeurs et désactive l'assistant de premier lancement.
 function EchapperJson(Texte: String): String;

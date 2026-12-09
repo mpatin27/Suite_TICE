@@ -26,8 +26,9 @@ class DialogueMaj(DialogueBase):
         self.barre.setTextVisible(False)
         self.barre.hide()
         self.zone.addWidget(self.barre)
-        self.etat = libelle("L'installation ferme la Suite TICE, la met à jour puis la relance. "
-                            "La base et les données ne sont pas modifiées.", "Discret")
+        self.etat = libelle("La Suite TICE se ferme, se met à jour sans rien demander, puis se rouvre "
+                            "toute seule au bout d'une minute environ. La base et les données ne sont pas modifiées.",
+                            "Discret")
         self.etat.setWordWrap(True)
         self.zone.addWidget(self.etat)
 
@@ -65,7 +66,7 @@ class DialogueMaj(DialogueBase):
             self.barre.hide()
             erreur(self, "Mise à jour impossible", err)
             return
-        self.etat.setText("Lancement de l'installation…")
+        self.etat.setText("Installation… La Suite TICE va se fermer, puis se rouvrir toute seule d'ici une minute environ.")
         try:
             lancer_installateur(chemin)
         except OSError as e:

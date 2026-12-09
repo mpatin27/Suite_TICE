@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timedelta
@@ -247,3 +248,30 @@ def test_code_source_sans_emoji():
                 if emoji.search(open(os.path.join(d, f), encoding="utf-8").read()):
                     fautes.append(f)
     assert not fautes
+
+
+def test_messages_de_connexion_lisibles():
+    import socket
+    import ssl
+    import urllib.error
+    from suite import connexion, mises_a_jour
+    m = connexion.message_urllib
+    assert "identification" in m(urllib.error.URLError(OSError("Tunnel connection failed: 407 Proxy Authentication Required")))
+    assert "identification" in m(urllib.error.HTTPError("u", 407, "Proxy", {}, None))
+    assert "délai" in m(urllib.error.URLError(TimeoutError("timed out")))
+    assert "certificat" in m(urllib.error.URLError(ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED")))
+    assert "introuvable" in m(urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed")))
+    assert connexion.message_http(500) == "GitHub a répondu 500"
+    assert mises_a_jour.installation_en_cours() is False
+    assert mises_a_jour.attendre_fin_installation(0.1) is True
+
+
+def test_installateur_sans_droits_admin():
+    with open(os.path.join(os.path.dirname(__file__), "..", "Setup_exe", "script_setup.iss"), encoding="utf-8-sig") as f:
+        iss = f.read()
+    assert "PrivilegesRequired=lowest" in iss
+    assert "SetupMutex=SuiteTICE_Installation" in iss and "--apres-maj" in iss
+    assert 'Type: files; Name: "{userdesktop}' not in iss          # raccourci du Bureau jamais supprimé
+    with open(os.path.join(os.path.dirname(__file__), "..", "suite", "main.py"), encoding="utf-8") as f:
+        aumid = re.search(r'AppUserModelID\("([^"]+)"\)', f.read()).group(1)
+    assert iss.count(f'AppUserModelID: "{aumid}"') == 2

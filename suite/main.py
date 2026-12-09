@@ -444,7 +444,16 @@ def main():
         QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     from suite import erreurs
     erreurs.installer()
-    app = QApplication(sys.argv)
+    from suite import mises_a_jour
+    if "--apres-maj" in sys.argv:
+        mises_a_jour.attendre_fin_installation()
+    elif mises_a_jour.installation_en_cours():
+        # Ouverte à la main pendant une mise à jour : l'installateur la relancera lui-même
+        ctypes.windll.user32.MessageBoxW(None, "La Suite TICE est en cours de mise à jour.\n\n"
+                                         "Elle se rouvrira toute seule d'ici une minute environ.",
+                                         "Suite TICE", 0x40)      # MB_ICONINFORMATION
+        return
+    app = QApplication([a for a in sys.argv if a != "--apres-maj"])
     app.setApplicationName("Suite TICE")
     app.setFont(QFont(T.POLICE, 10))
     app.setStyleSheet(T.QSS)

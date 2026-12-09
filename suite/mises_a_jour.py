@@ -5,12 +5,11 @@ import os
 import re
 import subprocess
 import tempfile
-import urllib.error
-import urllib.request
 
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from . import core
+from .connexion import ErreurConnexion, lire_tout, ouvrir
 
 DEPOT_DEFAUT = "mpatin27/Suite_TICE"
 ENTETES = {"User-Agent": "Suite-TICE-maj", "Accept": "application/vnd.github+json"}
@@ -51,13 +50,12 @@ class VerificationMaj(QThread):
         beta = canal_beta()
         url = f"https://api.github.com/repos/{depot()}/releases" + ("?per_page=15" if beta else "/latest")
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=ENTETES), timeout=8) as r:
-                rel = json.loads(r.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
-            self.aucune.emit("Aucune version publiée" if e.code == 404 else f"GitHub a répondu {e.code}")
+            rel = json.loads(lire_tout(url, ENTETES, delai=10).decode("utf-8"))
+        except ErreurConnexion as e:
+            self.aucune.emit("Aucune version publiée" if e.code == 404 else f"GitHub injoignable : {e}")
             return
-        except Exception as e:
-            self.aucune.emit(f"GitHub injoignable ({e.__class__.__name__})")
+        except ValueError:
+            self.aucune.emit("GitHub injoignable : réponse illisible (page de filtrage du réseau ?)")
             return
         if beta:
             publiees = [x for x in rel if not x.get("draft")]
@@ -94,12 +92,11 @@ class TelechargementMaj(QThread):
         chemin = os.path.join(dossier, core.nom_fichier_sur(os.path.splitext(self.info["nom"])[0]) + ".exe")
         h = hashlib.sha256()
         try:
-            req = urllib.request.Request(self.info["url"], headers={"User-Agent": ENTETES["User-Agent"]})
-            with urllib.request.urlopen(req, timeout=30) as r, open(chemin, "wb") as f:
-                total = int(r.headers.get("Content-Length") or self.info.get("taille") or 0)
+            with ouvrir(self.info["url"], delai=30) as r, open(chemin, "wb") as f:
+                total = r.taille or int(self.info.get("taille") or 0)
                 lu = 0
                 while True:
-                    bloc = r.read(256 * 1024)
+                    bloc = r.lire(256 * 1024)
                     if not bloc:
                         break
                     f.write(bloc)
@@ -107,7 +104,7 @@ class TelechargementMaj(QThread):
                     lu += len(bloc)
                     if total:
                         self.progression.emit(int(lu * 100 / total))
-        except Exception as e:
+        except (ErreurConnexion, OSError) as e:
             self.termine.emit("", f"Téléchargement interrompu : {e}")
             return
         attendu = self.info.get("sha256")
@@ -118,7 +115,39 @@ class TelechargementMaj(QThread):
         self.termine.emit(chemin, "")
 
 
+MUTEX_INSTALLATION = "SuiteTICE_Installation"     # SetupMutex de script_setup.iss
+
+
 def lancer_installateur(chemin):
-    """Installation silencieuse : l'installateur ferme la Suite TICE, la met à jour puis la relance."""
-    subprocess.Popen([chemin, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"],
+    """
+    Installation sans aucune fenêtre ni demande d'autorisation (installation dans le profil, /CURRENTUSER) :
+    l'installateur ferme la Suite TICE, la met à jour puis la relance.
+    """
+    subprocess.Popen([chemin, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/CURRENTUSER"],
                      close_fds=True, creationflags=0x00000008)  # DETACHED_PROCESS
+
+
+def installation_en_cours():
+    """Vrai tant que l'installateur de la Suite TICE tourne sur cette session."""
+    import ctypes
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenMutexW.restype = ctypes.c_void_p
+        h = k32.OpenMutexW(0x00100000, False, MUTEX_INSTALLATION)     # SYNCHRONIZE
+    except (AttributeError, OSError):
+        return False
+    if h:
+        k32.CloseHandle(ctypes.c_void_p(h))
+        return True
+    return False
+
+
+def attendre_fin_installation(delai=90):
+    """Attend que l'installateur ait fini (relance automatique après une mise à jour). Vrai s'il a fini."""
+    import time
+    fin = time.time() + delai
+    while installation_en_cours():
+        if time.time() > fin:
+            return False
+        time.sleep(0.25)
+    return True

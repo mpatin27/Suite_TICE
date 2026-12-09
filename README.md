@@ -42,6 +42,7 @@ suite/
   erreurs.py       journal des erreurs inattendues et diagnostic à copier
   reseau.py        tests réseau du diagnostic
   mises_a_jour.py  vérification et téléchargement des nouvelles versions (GitHub Releases)
+  connexion.py     accès HTTPS par la pile réseau de Windows (proxy, identification, certificats)
   barre_titre.py   barre de titre Windows aux couleurs de l'application (Windows 11)
   pages/           une page par outil
   ressources/      modèles HTML des attestations, icône
@@ -74,7 +75,7 @@ En développement, les données sont écrites dans `donnees_dev\` (ignoré par g
    ```
 
 3. GitHub Actions (`.github/workflows/release.yml`) lance les tests, compile l'application, génère l'installateur et la version portable, puis les publie dans les Releases. L'étiquette doit correspondre à `VERSION`, sinon la publication s'arrête. Une étiquette avec un tiret (`v5.3-beta1`) est publiée en préversion.
-4. Au démarrage suivant, chaque poste voit « Version 5.3 disponible » dans la barre latérale. L'installateur est téléchargé, son empreinte SHA-256 est comparée à celle publiée par GitHub, puis il s'exécute en mode silencieux et relance l'application.
+4. Au démarrage suivant, chaque poste voit « Version 5.3 disponible » dans la barre latérale. L'installateur est téléchargé par la connexion réseau de Windows (proxy de l'établissement compris), son empreinte SHA-256 est comparée à celle publiée par GitHub, puis il s'installe sans fenêtre ni demande d'autorisation et relance l'application.
 
 Le dépôt doit être **public** pour que les postes consultent les versions sans jeton d'accès. Un autre dépôt peut être indiqué avec la clé `depot_github` de `config_lobby.json`.
 

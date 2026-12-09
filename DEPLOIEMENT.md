@@ -14,7 +14,8 @@ Les deux fichiers sont joints à chaque version dans les Releases du dépôt Git
 
 L'application s'installe dans le profil de l'utilisateur (`%APPDATA%\Suite_TICE`). Le script doit donc tourner **à l'ouverture de session de l'utilisateur**, pas au démarrage de l'ordinateur : un script de démarrage s'exécute sous le compte système et installerait l'application dans le profil système.
 
-Sans droits administrateur :
+Depuis la 5.4, l'installateur ne demande jamais de droits administrateur (aucune fenêtre d'autorisation Windows) : `/CURRENTUSER` reste accepté mais n'est plus nécessaire.
+
 
 ```powershell
 \\serveur\deploiement\Setup_Suite_TICE_v5.2.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DOSSIER="\\serveur\partage\Suite_TICE" /PORTAIL="https://portail.exemple.fr"
@@ -23,7 +24,7 @@ Sans droits administrateur :
 | Paramètre | Effet |
 |---|---|
 | `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART` | Aucune fenêtre, aucun redémarrage |
-| `/CURRENTUSER` | Installation sans élévation (pas de demande d'autorisation administrateur) |
+| `/CURRENTUSER` | Facultatif depuis la 5.4 : l'installation se fait toujours sans élévation |
 | `/DOSSIER="..."` | Dossier des données partagé, écrit dans `config_lobby.json` |
 | `/PORTAIL="..."` | Adresse du portail des interventions |
 
@@ -36,6 +37,16 @@ if (-not (Test-Path "$env:APPDATA\Suite_TICE\Suite_TICE.exe")) { & "\\serveur\de
 ```
 
 Ensuite, chaque poste se met à jour seul depuis GitHub.
+
+### Mises à jour automatiques
+
+Quand l'utilisateur accepte une mise à jour, l'application télécharge l'installateur, vérifie son empreinte, se ferme, s'installe sans aucune fenêtre ni demande d'autorisation, puis se rouvre seule, au bout d'une minute environ. Si l'utilisateur relance l'application pendant ce temps, un message lui indique qu'elle va se rouvrir.
+
+Les raccourcis du Bureau et du menu Démarrer sont réécrits sur place : ils gardent leur position, et l'icône épinglée dans la barre des tâches reste la même. Un raccourci du Bureau supprimé par l'utilisateur n'est pas recréé.
+
+Les postes installés avant la 5.4 l'ont été en mode administrateur : leur entrée dans « Applications installées » et leur raccourci du menu Démarrer sont conservés tels quels, sans doublon (la version affichée dans « Applications installées » reste alors celle de l'installation d'origine). La désinstallation depuis cette entrée demande toujours les droits administrateur.
+
+La recherche et le téléchargement passent par la connexion réseau de Windows, comme le navigateur : proxy des paramètres Windows ou script de configuration automatique, identification automatique au proxy avec la session Windows, certificats de l'établissement. En cas d'échec, le message indique la cause (proxy qui demande une identification, délai dépassé, certificat refusé…).
 
 ## Version portable
 
