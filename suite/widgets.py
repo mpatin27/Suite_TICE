@@ -97,6 +97,34 @@ class PastilleIcone(QLabel):
         self.setPixmap(icons.pixmap(icone, couleur, int(taille * 0.52)))
 
 
+class LogoApplication(QLabel):
+    """Logo du Service Informatique (ressources/logo.svg), net sur les écrans à haute densité."""
+
+    def __init__(self, taille=38):
+        super().__init__()
+        self.setFixedSize(taille, taille)
+        self.taille = taille
+        self._dessiner()
+
+    def _dessiner(self):
+        from PyQt5.QtSvg import QSvgRenderer
+        from PyQt5.QtGui import QPixmap, QPainter
+        ratio = max(1.0, self.devicePixelRatioF())
+        cote = int(round(self.taille * ratio))
+        pix = QPixmap(cote, cote)
+        pix.fill(Qt.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.Antialiasing)
+        QSvgRenderer(core.ressource("logo.svg")).render(p)
+        p.end()
+        pix.setDevicePixelRatio(ratio)
+        self.setPixmap(pix)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._dessiner()          # densité de l'écran connue une fois affiché
+
+
 def _teinte(hex_couleur, alpha):
     """Couleur atténuée sur la surface des cartes (claire ou sombre selon le thème)."""
     return T.melange(T.SURFACE, QColor(hex_couleur).name(), alpha * (1.6 if T.MODE == "sombre" else 1))

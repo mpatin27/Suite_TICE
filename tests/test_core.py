@@ -272,6 +272,9 @@ def test_installateur_sans_droits_admin():
     assert "PrivilegesRequired=lowest" in iss
     assert "SetupMutex=SuiteTICE_Installation" in iss and "--apres-maj" in iss
     assert 'Type: files; Name: "{userdesktop}' not in iss          # raccourci du Bureau jamais supprimé
+    # Aucun identifiant de barre des tâches imposé à l'exe ni à ses raccourcis : sinon la fenêtre ouverte
+    # apparaît à côté de l'icône épinglée au lieu de s'y ranger
+    assert "AppUserModelID:" not in iss
     with open(os.path.join(os.path.dirname(__file__), "..", "suite", "main.py"), encoding="utf-8") as f:
-        aumid = re.search(r'AppUserModelID\("([^"]+)"\)', f.read()).group(1)
-    assert iss.count(f'AppUserModelID: "{aumid}"') == 2
+        source = f.read()
+    assert re.search(r"if not core\.est_compile\(\):\s+try:\s+ctypes\.windll\.shell32\.SetCurrentProcessExplicit", source)

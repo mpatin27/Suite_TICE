@@ -24,7 +24,7 @@ from PyQt5 import QtWebEngineWidgets  # noqa: F401,E402  (chargement anticipé o
 from suite import core, theme as T, icons  # noqa: E402
 # Le thème doit être choisi avant l'import des composants (leurs couleurs par défaut en dépendent)
 T.appliquer(core.charger_config().get("theme", "clair"))
-from suite.widgets import bouton, PastilleIcone, EcranVerrou, toast  # noqa: E402
+from suite.widgets import bouton, LogoApplication, EcranVerrou, toast  # noqa: E402
 from suite.service import ServiceBase  # noqa: E402
 from suite.reglages import reglages  # noqa: E402
 
@@ -269,7 +269,7 @@ class FenetrePrincipale(QMainWindow):
         marque = QHBoxLayout()
         marque.setSpacing(11)
         marque.setContentsMargins(6, 0, 0, 0)
-        marque.addWidget(PastilleIcone("bouclier", "#ffffff", 38, fond=T.BLEU))
+        marque.addWidget(LogoApplication(38))
         txt = QVBoxLayout()
         txt.setSpacing(0)
         t = QLabel("Suite TICE")
@@ -434,10 +434,15 @@ class FenetrePrincipale(QMainWindow):
 
 
 def main():
-    try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("lycee.admin_tice.suite.5")
-    except (AttributeError, OSError):
-        pass
+    # Identifiant de barre des tâches imposé seulement depuis les sources (sinon la fenêtre se rangerait
+    # sous l'icône de Python). L'exe compilé garde l'identifiant que Windows déduit de son chemin : c'est
+    # celui de tous ses raccourcis (Bureau, menu Démarrer, épinglés), même anciens, donc la fenêtre ouverte
+    # se range sous l'icône épinglée au lieu d'en créer une seconde.
+    if not core.est_compile():
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("lycee.admin_tice.suite.5")
+        except (AttributeError, OSError):
+            pass
     QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
     if hasattr(QApplication, "setHighDpiScaleFactorRoundingPolicy"):

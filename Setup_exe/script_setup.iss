@@ -2,7 +2,7 @@
 ; Le dossier dist\Suite_TICE est produit par ..\build.ps1
 ; La CI (GitHub Actions) passe /DAppVersion=x.y depuis l'étiquette de version
 #ifndef AppVersion
-  #define AppVersion "5.4"
+  #define AppVersion "5.4.1"
 #endif
 
 [Setup]
@@ -54,11 +54,11 @@ Source: "config_lobby.json"; DestDir: "{app}"; Flags: ignoreversion onlyifdoesnt
 
 [Icons]
 ; Raccourcis réécrits sur place (même nom) : ils gardent leur position sur le Bureau.
-; AppUserModelID identique à celui de l'application (main.py) : la fenêtre ouverte se range sous
-; l'icône épinglée dans la barre des tâches au lieu d'en créer une seconde.
+; Pas d'AppUserModelID : Windows identifie l'application par le chemin de Suite_TICE.exe, comme ses
+; anciens raccourcis ; la fenêtre ouverte se range ainsi sous l'icône épinglée (voir main.py).
 ; Bureau : créé à la première installation, puis seulement mis à jour s'il existe encore.
-Name: "{userdesktop}\Suite TICE"; Filename: "{app}\Suite_TICE.exe"; IconFilename: "{app}\Suite_TICE.exe"; AppUserModelID: "lycee.admin_tice.suite.5"; Check: RaccourciBureau
-Name: "{group}\Suite TICE"; Filename: "{app}\Suite_TICE.exe"; IconFilename: "{app}\Suite_TICE.exe"; AppUserModelID: "lycee.admin_tice.suite.5"; Check: not AncienneInstallAdmin
+Name: "{userdesktop}\Suite TICE"; Filename: "{app}\Suite_TICE.exe"; IconFilename: "{app}\Suite_TICE.exe"; Check: RaccourciBureau
+Name: "{group}\Suite TICE"; Filename: "{app}\Suite_TICE.exe"; IconFilename: "{app}\Suite_TICE.exe"; Check: not AncienneInstallAdmin
 Name: "{group}\Désinstaller la Suite TICE"; Filename: "{uninstallexe}"; Check: not AncienneInstallAdmin
 
 [Run]
@@ -118,9 +118,12 @@ procedure CurStepChanged(CurStep: TSetupStep);
 var
   Dossier, Portail: String;
   Lignes: TArrayOfString;
+  CodeRetour: Integer;
 begin
   if CurStep <> ssPostInstall then
     exit;
+  // Icône de l'exe changée : Windows rafraîchit son cache d'icônes (Bureau, barre des tâches)
+  Exec(ExpandConstant('{sys}\ie4uinit.exe'), '-show', '', SW_HIDE, ewNoWait, CodeRetour);
   Dossier := ExpandConstant('{param:DOSSIER|}');
   Portail := ExpandConstant('{param:PORTAIL|}');
   if (Dossier = '') and (Portail = '') then

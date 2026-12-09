@@ -198,6 +198,8 @@ def bon_de_pret(id_pret, date_pret, emprunteur, materiel, commentaire, chemin, p
     printer.setDocName(f"Bon de prêt {emprunteur}")
     mm = printer.resolution() / 25.4
     signature = signature_service()
+    from PyQt5.QtGui import QImage
+    embleme = QImage(core.ressource("logo-embleme.png"))
     trait, filet, fond_doux = QColor("#c9d1d9"), QColor("#e3e8ee"), QColor("#f3f6f9")
 
     def police(taille, gras=False, famille="Segoe UI"):
@@ -227,9 +229,13 @@ def bon_de_pret(id_pret, date_pret, emprunteur, materiel, commentaire, chemin, p
 
     def exemplaire(p, y0, titre):
         x0, larg = 16 * mm, (210 - 32) * mm
-        # En-tête : établissement à gauche, titre du document à droite
-        texte(p, x0, y0, larg / 2, ETABLISSEMENT, police(12, True))
-        texte(p, x0, y0 + 5.6 * mm, larg / 2, SERVICE, police(9), DOUX)
+        # En-tête : emblème et établissement à gauche, titre du document à droite
+        decal = 0
+        if not embleme.isNull():
+            p.drawImage(QRectF(x0, y0 - 2.2 * mm, 15 * mm, 15 * mm), embleme)
+            decal = 18 * mm
+        texte(p, x0 + decal, y0, larg / 2, ETABLISSEMENT, police(12, True))
+        texte(p, x0 + decal, y0 + 5.6 * mm, larg / 2, SERVICE, police(9), DOUX)
         texte(p, x0 + larg / 2, y0 - 1 * mm, larg / 2, "Bon de prêt de matériel", police(17, True), aligne=Qt.AlignRight)
         texte(p, x0 + larg / 2, y0 + 7 * mm, larg / 2, titre, police(8.5, True), BLEU, aligne=Qt.AlignRight)
         y = y0 + 13.5 * mm
