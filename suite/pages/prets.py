@@ -8,7 +8,7 @@ from PyQt5.QtCore import Qt, QStringListModel
 from PyQt5.QtGui import QColor, QFont
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QTableWidget, QTableWidgetItem,
                              QCompleter, QStackedWidget, QHeaderView, QGridLayout, QSpinBox, QScrollArea, QFrame,
-                             QPushButton)
+                             QPushButton, QComboBox, QCheckBox)
 
 from .. import core, theme as T, pdf
 from ..reglages import reglages
@@ -174,6 +174,131 @@ class DialogueArticle(DialogueBase):
         self.accept()
 
 
+class DialogueMouvement(DialogueBase):
+    """Sortie d'un exemplaire précis (cassé, perdu, remplacé) ou entrée de nouveaux exemplaires,
+    avec un justificatif facultatif. Les autres exemplaires gardent leur numéro et leur étiquette."""
+
+    def __init__(self, parent, article, onglet=0):
+        super().__init__(parent, article["materiel"], "pret", T.MODULES["prets"]["couleur"], 440)
+        self.article = article
+        self.segments = Segments(["Sortir un exemplaire", "Ajouter des exemplaires"], onglet)
+        self.zone.addWidget(self.segments)
+        self.pile = QStackedWidget()
+
+        sortie = QWidget()
+        v = QVBoxLayout(sortie)
+        v.setContentsMargins(0, 4, 0, 0)
+        v.setSpacing(8)
+        v.addWidget(libelle("Exemplaire à sortir"))
+        self.exemplaire = QComboBox()
+        prets_en_cours = core.prets()
+        for code in core.exemplaires(article):
+            pret = core.pret_de_l_exemplaire(code, prets_en_cours)
+            self.exemplaire.addItem(code, code)
+            if pret:
+                i = self.exemplaire.count() - 1
+                self.exemplaire.setItemText(i, f"{code} (prêté à {pret['emprunteur']})")
+                self.exemplaire.model().item(i).setEnabled(False)
+        libres = [i for i in range(self.exemplaire.count()) if self.exemplaire.model().item(i).isEnabled()]
+        if libres:
+            self.exemplaire.setCurrentIndex(libres[0])
+        v.addWidget(self.exemplaire)
+        aide = libelle("Son numéro ne sera pas réattribué : les étiquettes des autres exemplaires restent valables.",
+                       "Discret")
+        aide.setWordWrap(True)
+        v.addWidget(aide)
+        v.addStretch()
+        self.pile.addWidget(sortie)
+
+        entree = QWidget()
+        v = QVBoxLayout(entree)
+        v.setContentsMargins(0, 4, 0, 0)
+        v.setSpacing(8)
+        v.addWidget(libelle("Nombre d'exemplaires à ajouter"))
+        self.nombre = QSpinBox()
+        self.nombre.setRange(1, 99)
+        v.addWidget(self.nombre)
+        self.apercu = libelle("", "Discret")
+        v.addWidget(self.apercu)
+        self.imprimer = QCheckBox("Imprimer leurs étiquettes")
+        self.imprimer.setChecked(True)
+        v.addWidget(self.imprimer)
+        v.addStretch()
+        self.pile.addWidget(entree)
+        self.zone.addWidget(self.pile)
+
+        self.zone.addWidget(libelle("Justificatif (facultatif)"))
+        self.motif = QLineEdit()
+        self.motif.setMaxLength(200)
+        self.zone.addWidget(self.motif)
+
+        annuler = bouton("Annuler", variant="fantome")
+        annuler.clicked.connect(self.reject)
+        self.ok = bouton("", "valider", "primaire")
+        self.ok.setDefault(True)
+        self.ok.clicked.connect(self._valider)
+        self.boutons.addWidget(annuler)
+        self.boutons.addWidget(self.ok)
+        self.segments.change.connect(self._onglet)
+        self.nombre.valueChanged.connect(self._apercu)
+        self._onglet(onglet)
+
+    def onglet(self):
+        return self.segments.index()
+
+    def _onglet(self, i):
+        self.pile.setCurrentIndex(i)
+        if i == 0:
+            self.ok.setText("Sortir de l'inventaire")
+            self.motif.setPlaceholderText("Cassé, perdu, remplacé, mis au rebut…")
+            self.ok.setEnabled(any(self.exemplaire.model().item(n).isEnabled() for n in range(self.exemplaire.count())))
+        else:
+            self.ok.setText("Ajouter")
+            self.motif.setPlaceholderText("Achat, don, n° de bon de commande…")
+            self.ok.setEnabled(True)
+            self._apercu()
+
+    def _apercu(self):
+        essai = dict(self.article, quantite=self.article["quantite"] + self.nombre.value())
+        avant = set(core.numeros(self.article))
+        nouveaux = [core.code_exemplaire(essai, n) for n in core.numeros(essai) if n not in avant]
+        texte = nouveaux[0] if len(nouveaux) == 1 else f"{nouveaux[0]} à {nouveaux[-1]}"
+        self.apercu.setText(f"Nouvelles étiquettes : {texte}")
+
+    def _valider(self):
+        if self.onglet() == 0 and not self.exemplaire.model().item(self.exemplaire.currentIndex()).isEnabled():
+            return
+        self.accept()
+
+
+class DialogueMouvements(DialogueBase):
+    """Historique des entrées et sorties d'exemplaires."""
+
+    def __init__(self, parent):
+        super().__init__(parent, "Entrées et sorties de matériel", "horloge", T.MODULES["prets"]["couleur"], 900)
+        self.resize(960, 520)
+        lignes = core.mouvements()
+        self.table = configurer_table(QTableWidget(), ["Date", "Mouvement", "Matériel", "Exemplaires", "Justificatif", "Poste"],
+                                      etirer=(4,), hauteur=38)
+        for m in lignes:
+            r = self.table.rowCount()
+            self.table.insertRow(r)
+            for col, val in enumerate((m["date"], m["mouvement"], m["article"], m["code"], m["motif"], m["poste"])):
+                it = QTableWidgetItem(val)
+                it.setToolTip(val)
+                if col == 1:
+                    it.setForeground(QColor(T.ROUGE if val == "Sortie" else T.VERT))
+                self.table.setItem(r, col, it)
+        if lignes:
+            self.zone.addWidget(self.table)
+        else:
+            self.zone.addWidget(EtatVide("horloge", "Aucun mouvement pour l'instant",
+                                         "Les sorties et entrées d'exemplaires sont notées ici avec leur justificatif."))
+        fermer = bouton("Fermer", variant="secondaire")
+        fermer.clicked.connect(self.accept)
+        self.boutons.addWidget(fermer)
+
+
 def _libelle_materiel(p):
     return f"{p['materiel']} ({p['exemplaire']})" if p.get("exemplaire") else p["materiel"]
 
@@ -194,10 +319,10 @@ class PagePrets(QWidget):
         lay.setContentsMargins(36, 30, 36, 28)
         lay.setSpacing(18)
         self.entete = EnTetePage("Prêts de matériel", "", "pret", "prets")
-        b_dossier = bouton("Bons de prêt", "dossier", "secondaire")
-        b_dossier.setToolTip("Ouvrir le dossier des bons de prêt PDF")
-        b_dossier.clicked.connect(lambda: core.ouvrir_fichier(core.assurer_dossier(core.P.bons)))
-        self.entete.ajouter(b_dossier)
+        self.b_dossier = bouton("Bons de prêt", "dossier", "secondaire")
+        self.b_dossier.setToolTip("Ouvrir le dossier des bons de prêt PDF")
+        self.b_dossier.clicked.connect(lambda: core.ouvrir_fichier(core.assurer_dossier(core.P.bons)))
+        self.entete.ajouter(self.b_dossier)
         lay.addWidget(self.entete)
 
         corps = QHBoxLayout()
@@ -231,6 +356,11 @@ class PagePrets(QWidget):
         self.b_etiquettes.clicked.connect(lambda: self.etiquettes(None))
         self.b_etiquettes.hide()
         self.entete.actions.insertWidget(0, self.b_etiquettes)
+        self.b_mouvements = bouton("", "horloge", "secondaire",
+                                   tooltip="Entrées et sorties : historique des exemplaires sortis et ajoutés, avec leur justificatif")
+        self.b_mouvements.clicked.connect(lambda: DialogueMouvements(self).exec_())
+        self.b_mouvements.hide()
+        self.entete.actions.insertWidget(0, self.b_mouvements)
         self.b_article = bouton("Ajouter du matériel", "plus", "primaire", tooltip="Ajouter du matériel à l'inventaire (Ctrl+N)")
         self.b_article.clicked.connect(lambda: self.editer_article(None))
         self.b_article.hide()
@@ -247,7 +377,7 @@ class PagePrets(QWidget):
         self.t_inv = configurer_table(QTableWidget(), ["Matériel", "Code", "Total", "Sortis", "Disponibles", "Note", ""],
                                       etirer=(5,), hauteur=48, cle="inventaire")
         self.t_inv.horizontalHeader().setSectionResizeMode(6, QHeaderView.Fixed)
-        self.t_inv.setColumnWidth(6, 128)
+        self.t_inv.setColumnWidth(6, 166)
         self.p_cours = QStackedWidget()
         self.p_cours.addWidget(self.t_cours)
         self.p_cours.addWidget(EtatVide("valider", "Aucun prêt en cours", "Tout le matériel est rentré."))
@@ -355,6 +485,8 @@ class PagePrets(QWidget):
         self.pile.setCurrentIndex(i)
         self.b_article.setVisible(i == 2)
         self.b_etiquettes.setVisible(i == 2)
+        self.b_mouvements.setVisible(i == 2)
+        self.b_dossier.setVisible(i != 2)            # place libre pour les actions de l'inventaire
         self.f_retard.setVisible(i == 0 and bool(getattr(self, "retards", None)))
         self.b_relancer.setVisible(i == 0 and bool(getattr(self, "retards", None)))
         self.recherche.setPlaceholderText("Rechercher")
@@ -402,7 +534,12 @@ class PagePrets(QWidget):
         articles = core.inventaire()
         trouve = core.trouver_exemplaire(code, articles)
         if not trouve:
-            toast(self, f"Étiquette {code} inconnue : vérifiez l'inventaire", "erreur")
+            sortie = core.sortie_de_l_exemplaire(core.normaliser_code(code))
+            if sortie:
+                motif = f" ({sortie['motif']})" if sortie["motif"] else ""
+                toast(self, f"{sortie['code']} est sorti de l'inventaire le {sortie['date'][:10]}{motif}", "erreur")
+            else:
+                toast(self, f"Étiquette {code} inconnue : vérifiez l'inventaire", "erreur")
             return
         article, code = trouve
         pret = core.pret_de_l_exemplaire(code)
@@ -560,7 +697,8 @@ class PagePrets(QWidget):
             it_code = QTableWidgetItem(a["code"])
             it_code.setFont(QFont(T.POLICE_MONO, 10))
             it_code.setForeground(QColor(T.TEXTE_DOUX))
-            it_code.setToolTip(f"Étiquettes {core.code_exemplaire(a, 1)} à {core.code_exemplaire(a, max(a['quantite'], 1))}")
+            codes = core.exemplaires(a)
+            it_code.setToolTip(f"Étiquettes {codes[0]} à {codes[-1]}" if codes else "Aucun exemplaire")
             t.setItem(r, 1, it_code)
             t.setItem(r, 2, QTableWidgetItem(str(a["quantite"])))
             t.setItem(r, 3, QTableWidgetItem(str(sortis)))
@@ -574,11 +712,13 @@ class PagePrets(QWidget):
             b_eti = bouton("", "code_barres", "icone", tooltip=f"Étiquettes de cet article ({a['quantite']})")
             b_eti.clicked.connect(lambda _c, x=a: self.etiquettes([x]))
             b_eti.setEnabled(a["quantite"] > 0)
+            b_mvt = bouton("", "outil", "icone", tooltip="Sortir un exemplaire ou en ajouter (câble cassé, achat…)")
+            b_mvt.clicked.connect(lambda _c, x=a: self.mouvement_article(x, 0 if x["quantite"] else 1))
             b_mod = bouton("", "crayon", "icone", tooltip="Modifier")
             b_mod.clicked.connect(lambda _c, x=a: self.editer_article(x))
             b_sup = bouton("", "corbeille", "icone", couleur_icone=T.ROUGE, tooltip="Retirer de l'inventaire")
             b_sup.clicked.connect(lambda _c, x=a: self.supprimer_article(x))
-            t.setCellWidget(r, 6, _cellule_actions(b_eti, b_mod, b_sup))
+            t.setCellWidget(r, 6, _cellule_actions(b_eti, b_mvt, b_mod, b_sup))
         self.p_inv.setCurrentIndex(0 if t.rowCount() else 1)
 
     # ------------------------------------------------------------------
@@ -685,6 +825,43 @@ class PagePrets(QWidget):
             erreur(self, "Bon de prêt impossible", str(e))
 
     # ---- Inventaire ----
+    def mouvement_article(self, article, onglet=0):
+        d = DialogueMouvement(self, article, onglet)
+        if d.exec_() != d.Accepted:
+            return
+        motif = d.motif.text().strip()
+        try:
+            if d.onglet() == 0:
+                code = d.exemplaire.currentData()
+                numero = int(code.rsplit("-", 1)[1])
+                r = core.sortir_exemplaire(article["id"], numero, motif)
+            else:
+                r = core.ajouter_exemplaires(article["id"], d.nombre.value(), motif)
+        except OSError as e:
+            erreur(self, "Enregistrement impossible", str(e))
+            return
+        self.actualiser()
+        if r is False or r is None:
+            erreur(self, "Article introuvable", "Cet article a été retiré de l'inventaire depuis un autre poste.")
+        elif r == "prete":
+            erreur(self, "Exemplaire prêté", f"{code} est en cours de prêt : enregistrez d'abord son retour.")
+        elif r == "deja":
+            erreur(self, "Exemplaire déjà sorti", f"{code} a déjà été sorti de l'inventaire depuis un autre poste.")
+        elif d.onglet() == 0:
+            def annuler():
+                try:
+                    core.remettre_exemplaire(article["id"], numero)
+                except OSError as e:
+                    erreur(self, "Enregistrement impossible", str(e))
+                    return
+                self.actualiser()
+            toast_annulable(self, f"{code} sorti de l'inventaire", annuler)
+        else:
+            toast(self, core.nb(len(r), "exemplaire ajouté", "exemplaires ajoutés") + f" : {r[0]}" +
+                  (f" à {r[-1]}" if len(r) > 1 else ""))
+            if d.imprimer.isChecked():
+                self.etiquettes([a for a in core.inventaire() if a["id"] == article["id"]], set(r))
+
     def editer_article(self, article):
         d = DialogueArticle(self, article)
         if not d.exec_():
@@ -751,10 +928,12 @@ class PagePrets(QWidget):
             self.actualiser()
         toast_annulable(self, f"{article['materiel']} retiré de l'inventaire", annuler)
 
-    def etiquettes(self, articles):
-        """Planche PDF d'étiquettes à code-barres (un exemplaire = une étiquette)."""
+    def etiquettes(self, articles, codes=None):
+        """Planche PDF d'étiquettes à code-barres (un exemplaire = une étiquette ; codes : seulement ceux-là)."""
         articles = [a for a in (core.inventaire() if articles is None else articles) if a["quantite"] > 0]
-        liste = [(core.code_exemplaire(a, n), f"{a['materiel']} n° {n}") for a in articles for n in range(1, a["quantite"] + 1)]
+        liste = [(core.code_exemplaire(a, n), f"{a['materiel']} n° {n}") for a in articles for n in core.numeros(a)]
+        if codes is not None:
+            liste = [e for e in liste if e[0] in codes]
         if not liste:
             toast(self, "Ajoutez du matériel avec une quantité pour imprimer des étiquettes", "info")
             return

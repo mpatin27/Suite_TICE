@@ -22,6 +22,8 @@ Les suppressions (comptes, retours de prêt, articles, interventions) se font sa
 
 Dans l'onglet Inventaire, chaque article reçoit un code court (par exemple `CPC` pour « Chargeur PC »). « Étiquettes » imprime une planche A4 de 3 × 8 étiquettes de 70 × 37 mm, une par exemplaire : `CPC-01`, `CPC-02`… Scanner une étiquette avec une douchette USB, depuis n'importe quelle page, prépare le prêt de cet exemplaire, ou enregistre son retour s'il est sorti.
 
+Le bouton outil d'un article sort un exemplaire précis (câble cassé, perdu…) ou en ajoute de nouveaux, avec un justificatif facultatif. Un exemplaire sorti garde son numéro vide : les étiquettes déjà collées restent valables, et les nouveaux exemplaires reçoivent des numéros jamais utilisés. Le bouton horloge de l'en-tête affiche l'historique des entrées et sorties. Avant d'imprimer, on peut indiquer les cases déjà utilisées d'une planche entamée.
+
 ## Organisation du code
 
 ```
@@ -98,7 +100,7 @@ Par défaut, les données sont stockées dans le dossier d'installation (`%APPDA
 
 - `base_identifiants.enc` : la base chiffrée, et `Sauvegardes_Base\` : ses 30 dernières versions ;
 - `Archives_CMIL\`, `Attestations_Reset\`, `Bons_de_Pret\`, `Rapports_Diagnostic\` ;
-- `historique_imports.csv`, `historique_interventions.csv` (attestations), `suivi_interventions.csv` (page Interventions), `prets_materiel.csv`, `inventaire_materiel.csv`, `journal_acces.csv` ;
+- `historique_imports.csv`, `historique_interventions.csv` (attestations), `suivi_interventions.csv` (page Interventions), `prets_materiel.csv`, `inventaire_materiel.csv`, `mouvements_inventaire.csv`, `journal_acces.csv`, `tampon_service.png` ;
 - `signature_service.png` : la signature du Service Informatique apposée automatiquement sur les attestations et les bons de prêt (Paramètres, Signature des documents).
 
 **Base partagée par toute l'équipe** : dans Paramètres, choisissez un dossier réseau commun (clé `dossier_donnees` de `config_lobby.json`). Chaque enregistrement relit le fichier puis l'écrit sous verrou (fichier `.verrou` créé à côté le temps de l'écriture) : deux postes qui enregistrent en même temps n'écrasent jamais la modification de l'autre. Un verrou abandonné par un poste éteint en pleine écriture est repris au bout d'une minute.

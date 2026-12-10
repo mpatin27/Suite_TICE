@@ -141,6 +141,7 @@ class Chemins:
         self.hist_interventions = os.path.join(racine, "historique_interventions.csv")
         self.prets = os.path.join(racine, "prets_materiel.csv")
         self.inventaire = os.path.join(racine, "inventaire_materiel.csv")
+        self.mouvements = os.path.join(racine, "mouvements_inventaire.csv")
         self.journal = os.path.join(racine, "journal_acces.csv")
         self.rapports = os.path.join(racine, "Rapports_Diagnostic")
         self.tickets = os.path.join(racine, "suivi_interventions.csv")
@@ -715,7 +716,8 @@ ENTETE_INTERVENTIONS = ["Date", "Type d'intervention", "Utilisateur", "Classe", 
 ENTETE_IMPORTS = ["Date d'import", "Fichier d'origine", "Archive générée", "Comptes ajoutés", "Mises à jour"]
 ENTETE_PRETS = ["ID", "Date_Pret", "Emprunteur", "Materiel", "Statut", "Date_Retour", "Commentaire", "Retour_Prevu",
                 "Exemplaire", "Email"]
-ENTETE_INVENTAIRE = ["ID", "Materiel", "Quantite", "Note", "Code"]
+ENTETE_INVENTAIRE = ["ID", "Materiel", "Quantite", "Note", "Code", "Retires"]
+ENTETE_MOUVEMENTS = ["Date", "Mouvement", "Article", "Code", "Quantite", "Motif", "Poste", "Utilisateur Windows"]
 ENTETE_TICKETS = ["ID", "Date", "Lieu", "Demandeur", "Probleme", "Statut", "Notes", "Date_Resolution"]
 STATUTS_TICKET = ["À faire", "En cours", "Résolu"]
 SEUIL_RELANCE_JOURS = 7
@@ -830,15 +832,17 @@ def _lire_inventaire():
                 qte = max(0, int(l[2]))
             except ValueError:
                 qte = 0
+            retires = sorted({int(n) for n in (l[5] if len(l) > 5 else "").split(",") if n.strip().isdigit()})
             res.append({"id": l[0], "materiel": l[1], "quantite": qte, "note": l[3] if len(l) > 3 else "",
-                        "code": l[4].strip().upper() if len(l) > 4 else ""})
+                        "code": l[4].strip().upper() if len(l) > 4 else "", "retires": retires})
     return res
 
 
 def enregistrer_inventaire(articles):
     assurer_codes(articles)
     ecrire_csv(P.inventaire, ENTETE_INVENTAIRE,
-               [[a["id"], a["materiel"], str(a["quantite"]), a.get("note", ""), a.get("code", "")] for a in articles])
+               [[a["id"], a["materiel"], str(a["quantite"]), a.get("note", ""), a.get("code", ""),
+                 ",".join(str(n) for n in sorted(a.get("retires") or []))] for a in articles])
 
 
 def modifier_inventaire(operation):
@@ -889,8 +893,25 @@ def code_exemplaire(article, numero):
     return f"{article['code']}-{numero:02d}"
 
 
+def numeros(article):
+    """Numéros des exemplaires présents : les numéros sortis restent libres, les autres ne sont jamais renumérotés."""
+    retires = set(article.get("retires") or [])
+    res, n = [], 0
+    while len(res) < article["quantite"]:
+        n += 1
+        if n not in retires:
+            res.append(n)
+    return res
+
+
 def exemplaires(article):
-    return [code_exemplaire(article, n) for n in range(1, article["quantite"] + 1)]
+    return [code_exemplaire(article, n) for n in numeros(article)]
+
+
+def normaliser_code(texte):
+    """« ch-2 » -> « CH-02 » (sans vérifier l'inventaire), ou "" si ce n'est pas un code d'étiquette."""
+    m = MOTIF_CODE.match((texte or "").upper())
+    return f"{m.group(1)}-{int(m.group(2)):02d}" if m else ""
 
 
 def trouver_exemplaire(texte, articles=None):
@@ -902,7 +923,7 @@ def trouver_exemplaire(texte, articles=None):
     for a in articles:
         if a.get("code") == m.group(1):
             n = int(m.group(2))
-            if 1 <= n <= max(a["quantite"], 1):
+            if n in numeros(a) or (n == 1 and not a["quantite"] and not a.get("retires")):
                 return a, code_exemplaire(a, n)
     return None
 
@@ -910,6 +931,91 @@ def trouver_exemplaire(texte, articles=None):
 def pret_de_l_exemplaire(code, liste_prets=None):
     liste_prets = prets() if liste_prets is None else liste_prets
     return next((p for p in liste_prets if p["statut"] == "En cours" and p.get("exemplaire") == code), None)
+
+
+# ---- Entrées et sorties d'exemplaires (câble cassé, perte, achat...) ----
+
+def _mouvement(mouvement, article, code, quantite, motif):
+    try:
+        ajouter_ligne_csv(P.mouvements, ENTETE_MOUVEMENTS,
+                          [datetime.now().strftime("%d/%m/%Y %H:%M"), mouvement, article, code, str(quantite),
+                           motif, os.environ.get("COMPUTERNAME", ""), os.environ.get("USERNAME", "")])
+    except OSError:
+        pass
+
+
+def mouvements():
+    """Journal des entrées et sorties, le plus récent en premier."""
+    cles = ["date", "mouvement", "article", "code", "quantite", "motif", "poste", "utilisateur"]
+    return [dict(zip(cles, l + [""] * (len(cles) - len(l)))) for l in reversed(lire_csv(P.mouvements)) if len(l) >= 4]
+
+
+def sortie_de_l_exemplaire(code):
+    return next((m for m in mouvements() if m["mouvement"] == "Sortie" and m["code"] == code), None)
+
+
+def sortir_exemplaire(id_article, numero, motif=""):
+    """Retire un exemplaire précis (son numéro reste vide). True, ou False (article supprimé ailleurs),
+    « deja » (exemplaire absent) ou « prete » (exemplaire en cours de prêt)."""
+    infos = {}
+
+    def op(articles):
+        a = next((x for x in articles if x["id"] == id_article), None)
+        if a is None:
+            infos["r"] = False
+            return False
+        if numero not in numeros(a):
+            infos["r"] = "deja"
+            return False
+        code = code_exemplaire(a, numero)
+        if pret_de_l_exemplaire(code):
+            infos["r"] = "prete"
+            return False
+        a["retires"] = sorted(set(a.get("retires") or []) | {numero})
+        a["quantite"] -= 1
+        infos.update(r=True, nom=a["materiel"], code=code)
+    modifier_inventaire(op)
+    if infos["r"] is True:
+        _mouvement("Sortie", infos["nom"], infos["code"], 1, motif.strip())
+    return infos["r"]
+
+
+def remettre_exemplaire(id_article, numero):
+    """Annule la sortie d'un exemplaire. True, ou False si l'article ou la sortie n'existe plus."""
+    infos = {}
+
+    def op(articles):
+        a = next((x for x in articles if x["id"] == id_article), None)
+        if a is None or numero not in (a.get("retires") or []):
+            return False
+        a["retires"] = [n for n in a["retires"] if n != numero]
+        a["quantite"] += 1
+        infos.update(nom=a["materiel"], code=code_exemplaire(a, numero))
+    if modifier_inventaire(op) is False:
+        return False
+    _mouvement("Retour en stock", infos["nom"], infos["code"], 1, "Sortie annulée")
+    return True
+
+
+def ajouter_exemplaires(id_article, nombre, motif=""):
+    """Ajoute des exemplaires avec de nouveaux numéros (jamais ceux d'exemplaires sortis).
+    Renvoie leurs codes, ou None si l'article a été supprimé ailleurs."""
+    infos = {}
+
+    def op(articles):
+        a = next((x for x in articles if x["id"] == id_article), None)
+        if a is None:
+            return False
+        avant = set(numeros(a))
+        a["quantite"] += nombre
+        nouveaux = [n for n in numeros(a) if n not in avant]
+        infos.update(nom=a["materiel"], codes=[code_exemplaire(a, n) for n in nouveaux])
+    if modifier_inventaire(op) is False:
+        return None
+    codes = infos["codes"]
+    plage = codes[0] if len(codes) == 1 else f"{codes[0]} à {codes[-1]}"
+    _mouvement("Entrée", infos["nom"], plage, nombre, motif.strip())
+    return codes
 
 
 def disponibilites(articles=None, liste_prets=None):

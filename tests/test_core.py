@@ -332,3 +332,37 @@ def test_config_deploiement_fusionnee(tmp_path, monkeypatch):
     with open(os.path.join(os.path.dirname(__file__), "..", "Setup_exe", "script_setup.iss"), encoding="utf-8-sig") as f:
         iss = f.read()
     assert "config_deploiement.json" in iss and "{app}\\config_lobby.json" not in iss
+
+
+def test_sortie_et_entree_d_exemplaires(tmp_path, monkeypatch):
+    monkeypatch.setattr(core.P, "inventaire", str(tmp_path / "inv.csv"))
+    monkeypatch.setattr(core.P, "mouvements", str(tmp_path / "mvt.csv"))
+    monkeypatch.setattr(core.P, "prets", str(tmp_path / "prets.csv"))
+    core.enregistrer_inventaire([{"id": "1", "materiel": "Câble HDMI", "quantite": 6, "note": "", "code": "CH"}])
+    # Sortie de CH-03 : les autres gardent leur numéro, la quantité baisse
+    assert core.sortir_exemplaire("1", 3, "Cassé : connecteur arraché") is True
+    a = core.inventaire()[0]
+    assert a["quantite"] == 5 and a["retires"] == [3]
+    assert core.exemplaires(a) == ["CH-01", "CH-02", "CH-04", "CH-05", "CH-06"]
+    assert core.trouver_exemplaire("ch-3") is None and core.trouver_exemplaire("CH-06")[1] == "CH-06"
+    assert core.sortir_exemplaire("1", 3, "") == "deja"
+    assert core.sortir_exemplaire("9", 1, "") is False                     # article supprimé ailleurs
+    # Entrée : le nouveau numéro ne réutilise jamais un numéro sorti
+    assert core.ajouter_exemplaires("1", 2, "Achat") == ["CH-07", "CH-08"]
+    a = core.inventaire()[0]
+    assert a["quantite"] == 7 and core.exemplaires(a)[-2:] == ["CH-07", "CH-08"]
+    # Journal des mouvements, le plus récent en premier ; la sortie de CH-03 est retrouvée au scan
+    m = core.mouvements()
+    assert [x["mouvement"] for x in m] == ["Entrée", "Sortie"]
+    assert m[1]["code"] == "CH-03" and m[1]["motif"] == "Cassé : connecteur arraché"
+    assert core.sortie_de_l_exemplaire("CH-03")["date"]
+    # Annulation d'une sortie : l'exemplaire revient
+    assert core.remettre_exemplaire("1", 3) is True
+    assert core.inventaire()[0]["retires"] == [] and core.trouver_exemplaire("CH-03")
+    # Un exemplaire prêté ne peut pas être sorti
+    core.ajouter_pret("DUPONT Jean", "Câble HDMI", "", "", "CH-02", "")
+    assert core.sortir_exemplaire("1", 2, "Perdu") == "prete"
+    # Quantité baissée à la main sous un numéro sorti : les codes annoncés restent ceux des étiquettes
+    core.enregistrer_inventaire([{"id": "2", "materiel": "Souris", "quantite": 1, "note": "", "code": "SOU", "retires": [3]}])
+    assert core.ajouter_exemplaires("2", 2, "") == ["SOU-02", "SOU-04"]
+    assert core.exemplaires(core.inventaire()[0]) == ["SOU-01", "SOU-02", "SOU-04"]

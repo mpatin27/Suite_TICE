@@ -391,6 +391,45 @@ def test_choix_des_cases_d_etiquettes(monkeypatch):
     assert reglages().value("etiquettes/occupees") == "0,1,2,3,4,5,6"      # 3 étiquettes posées après les 4 cases utilisées
 
 
+def test_sortie_et_entree_depuis_l_inventaire(monkeypatch):
+    from suite.pages import prets as page_prets
+    core.enregistrer_inventaire([{"id": "1", "materiel": "Câble HDMI", "quantite": 4, "note": "", "code": "CH"}])
+    pp = E["fen"].p_prets
+    E["fen"].aller("prets")
+    pp.actualiser()
+    article = core.inventaire()[0]
+    # Sortie de CH-02 avec justificatif, puis annulation par le bandeau
+    dlg = page_prets.DialogueMouvement(pp, article, 0)
+    assert [dlg.exemplaire.itemText(i) for i in range(dlg.exemplaire.count())] == ["CH-01", "CH-02", "CH-03", "CH-04"]
+    dlg.exemplaire.setCurrentIndex(1)
+    dlg.motif.setText("Connecteur cassé")
+    monkeypatch.setattr(page_prets.DialogueMouvement, "exec_", lambda self: (
+        self.exemplaire.setCurrentIndex(1), self.motif.setText("Connecteur cassé"), self.Accepted)[-1])
+    pp.mouvement_article(article, 0)
+    QApplication.processEvents()
+    assert core.exemplaires(core.inventaire()[0]) == ["CH-01", "CH-03", "CH-04"]
+    assert core.mouvements()[0]["motif"] == "Connecteur cassé"
+    # L'étiquette sortie, scannée, dit pourquoi elle n'est plus là
+    textes = []
+    monkeypatch.setattr(page_prets, "toast", lambda _w, texte, *_a: textes.append(texte))
+    pp.scanner("ch-2")
+    assert textes and "sorti de l'inventaire" in textes[-1] and "Connecteur cassé" in textes[-1]
+    assert cliquer_annuler() and core.exemplaires(core.inventaire()[0]) == ["CH-01", "CH-02", "CH-03", "CH-04"]
+    # Entrée de 2 exemplaires, avec leurs seules étiquettes
+    monkeypatch.setattr(page_prets.DialogueMouvement, "exec_", lambda self: (
+        self.segments.selectionner(1), self.nombre.setValue(2), self.imprimer.setChecked(True), self.Accepted)[-1])
+    monkeypatch.setattr(page_prets.DialogueEtiquettes, "exec_", lambda self: self.Accepted)
+    imprimees = []
+    monkeypatch.setattr(page_prets.pdf, "etiquettes", lambda liste, chemin, libres=None: imprimees.append(liste) or chemin)
+    pp.mouvement_article(core.inventaire()[0], 1)
+    assert core.inventaire()[0]["quantite"] == 6
+    assert [c for c, _l in imprimees[-1]] == ["CH-05", "CH-06"]
+    # Historique des mouvements
+    h = page_prets.DialogueMouvements(pp)
+    assert h.table.rowCount() == 3 and h.table.item(0, 1).text() == "Entrée"
+    h.close()
+
+
 def test_inventaire_etiquettes_et_douchette(monkeypatch):
     fen = E["fen"]
     core.enregistrer_inventaire([{"id": "1", "materiel": "Chargeur PC", "quantite": 3, "note": ""}])
