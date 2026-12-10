@@ -128,22 +128,83 @@ SERVICE = "Service Informatique"
 ETABLISSEMENT = "Lycée François 1er"
 
 
-def signature_service():
-    """Image de la signature du Service Informatique (Paramètres), ou None si aucune n'est enregistrée."""
+def _image(chemin):
     from PyQt5.QtGui import QImage
-    if not os.path.isfile(core.P.signature):
+    if not os.path.isfile(chemin):
         return None
-    img = QImage(core.P.signature)
+    img = QImage(chemin)
     return None if img.isNull() else img
 
 
-def _signature_data_uri():
+def signature_service():
+    """Image de la signature du Service Informatique (Paramètres), ou None si aucune n'est enregistrée."""
+    return _image(core.P.signature)
+
+
+def tampon_service():
+    """Image du tampon du Service Informatique (Paramètres), ou None si aucun n'est enregistré."""
+    return _image(core.P.tampon)
+
+
+def _data_uri(chemin):
     import base64
     try:
-        with open(core.P.signature, "rb") as f:
+        with open(chemin, "rb") as f:
             return "data:image/png;base64," + base64.b64encode(f.read()).decode("ascii")
     except OSError:
         return ""
+
+
+# Tampon apposé comme à la main : légèrement incliné, l'encre laisse voir la signature dessous
+INCLINAISON_TAMPON = -8
+OPACITE_TAMPON = 0.85
+
+
+def dessiner_signature_et_tampon(p, zone, signature, tampon):
+    """Signature centrée dans la zone ; tampon par-dessus, décalé à droite et incliné (ou centré s'il est seul)."""
+    from PyQt5.QtCore import QRectF
+
+    def ajuster(img, w_max, h_max):
+        e = min(w_max / img.width(), h_max / img.height())
+        return img.width() * e, img.height() * e
+
+    if signature is not None:
+        largeur = zone.width() * (0.75 if tampon is not None else 1)
+        w, h = ajuster(signature, largeur, zone.height())
+        p.drawImage(QRectF(zone.x() + (largeur - w) / 2, zone.center().y() - h / 2, w, h), signature)
+    if tampon is not None:
+        cote = zone.height() * (1.15 if signature is not None else 1.2)   # seul, il prend toute la place
+        w, h = ajuster(tampon, cote, cote)
+        cx = zone.right() - w / 2 if signature is not None else zone.center().x()
+        p.save()
+        p.translate(cx, zone.center().y())
+        p.rotate(INCLINAISON_TAMPON)
+        p.setOpacity(OPACITE_TAMPON)
+        p.drawImage(QRectF(-w / 2, -h / 2, w, h), tampon)
+        p.restore()
+
+
+def bloc_signature_et_tampon():
+    """HTML de l'encadré « Service Informatique » des attestations : signature, tampon par-dessus.
+    Sans image, la place reste libre pour signer à la main."""
+    sig = _data_uri(core.P.signature) if signature_service() is not None else ""
+    tam = _data_uri(core.P.tampon) if tampon_service() is not None else ""
+    if not sig and not tam:
+        return "<br><br><br><br>"
+    haut = 104 if (tam and sig) else 112 if tam else 92      # le tampon seul est affiché en grand
+    html = f'<div style="position: relative; height: {haut}px; margin-bottom: 2px;">'
+    if sig:
+        largeur = "72%" if tam else "100%"
+        html += (f'<div style="position: absolute; left: 0; top: 0; width: {largeur}; height: {haut}px; '
+                 f'display: flex; align-items: center; justify-content: center;">'
+                 f'<img src="{sig}" style="max-width: 90%; max-height: 72px;"></div>')
+    if tam:
+        place = "right: 0; width: 45%;" if sig else "left: 0; width: 100%;"
+        html += (f'<div style="position: absolute; top: 0; {place} height: {haut}px; '
+                 f'display: flex; align-items: center; justify-content: center;">'
+                 f'<img src="{tam}" style="max-width: {haut}px; max-height: {haut}px; '
+                 f'transform: rotate({INCLINAISON_TAMPON}deg); opacity: {OPACITE_TAMPON};"></div>')
+    return html + "</div>"
 
 
 def preparer_signature(source):
@@ -198,6 +259,7 @@ def bon_de_pret(id_pret, date_pret, emprunteur, materiel, commentaire, chemin, p
     printer.setDocName(f"Bon de prêt {emprunteur}")
     mm = printer.resolution() / 25.4
     signature = signature_service()
+    tampon = tampon_service()
     from PyQt5.QtGui import QImage
     embleme = QImage(core.ressource("logo-embleme.png"))
     trait, filet, fond_doux = QColor("#c9d1d9"), QColor("#e3e8ee"), QColor("#f3f6f9")
@@ -285,10 +347,7 @@ def bon_de_pret(id_pret, date_pret, emprunteur, materiel, commentaire, chemin, p
         texte(p, r_emp.x() + 4 * mm, r_emp.y() + 2.5 * mm, ls - 8 * mm, "Signature de l'emprunteur", police(8.5, True))
         texte(p, r_emp.x() + 4 * mm, r_emp.y() + 6.5 * mm, ls - 8 * mm, "précédée de « Lu et approuvé »", police(7.5), DOUX)
         zone = QRectF(r_srv.x() + 4 * mm, r_srv.y() + 8 * mm, ls - 8 * mm, haut_sig - 10 * mm)
-        if signature is not None:
-            echelle = min(zone.width() / signature.width(), zone.height() / signature.height())
-            w, hh = signature.width() * echelle, signature.height() * echelle
-            p.drawImage(QRectF(zone.center().x() - w / 2, zone.center().y() - hh / 2, w, hh), signature)
+        dessiner_signature_et_tampon(p, zone, signature, tampon)
         texte(p, x0, r_srv.bottom() + 2 * mm, larg, f"Réf. {id_pret}", police(7, famille="Consolas"), DOUX,
               aligne=Qt.AlignRight, lignes_max=1)
 
@@ -329,9 +388,7 @@ class GenerateurAttestation(QObject):
             </div>"""
         # Fonction de remplacement : les « \\ » de la saisie ne sont pas interprétés par re.sub
         html = re.sub(r'<div class="fields">[\s\S]*?</div>', lambda _m: champs, html, count=1)
-        image = _signature_data_uri() if signature_service() is not None else ""
-        bloc = (f'<div style="text-align: center; margin-top: 6px;">'
-                + (f'<img src="{image}" style="max-width: 70%; max-height: 72px;"><br>' if image else '<br><br><br><br>')
+        bloc = (f'<div style="text-align: center; margin-top: 6px;">{bloc_signature_et_tampon()}'
                 + f'<span style="font-size: 9pt;">{SERVICE}, {ETABLISSEMENT}<br>le {esc(date_demande) or datetime.now().strftime("%d/%m/%Y")}</span></div>')
         html = html.replace("<!--signature_service-->", bloc)
         html = html.replace("</head>", """<style> body { zoom: 0.9; margin: 0 auto; padding-top: 30mm;

@@ -191,8 +191,24 @@ def test_signature_du_service_sur_les_documents():
         chemin = os.path.join(E["tmp"], "bon_signe.pdf")
         pdf.bon_de_pret("2", "01/01/2026", "DUPONT Jean", "PC portable", "", chemin, "08/01/2026")
         assert os.path.getsize(chemin) > 1000
-    finally:
+        # Tampon distinct de la signature : les deux sont apposés (tampon par-dessus), ou le tampon seul
+        tampon = QImage(400, 400, QImage.Format_ARGB32)
+        tampon.fill(QColor(0, 0, 0, 0))
+        p = QPainter(tampon)
+        p.setBrush(QColor("#1f4fa3"))
+        p.drawEllipse(20, 20, 360, 360)
+        p.end()
+        tampon.save(core.P.tampon)
+        assert pdf.tampon_service() is not None
+        pdf.bon_de_pret("3", "01/01/2026", "DUPONT Jean", "PC portable", "", chemin, "08/01/2026")
+        assert os.path.getsize(chemin) > 1000
         os.remove(core.P.signature)
+        pdf.bon_de_pret("4", "01/01/2026", "DUPONT Jean", "PC portable", "", chemin, "08/01/2026")
+        assert os.path.getsize(chemin) > 1000
+    finally:
+        for f in (core.P.signature, core.P.tampon):
+            if os.path.exists(f):
+                os.remove(f)
 
 
 @pytest.mark.skipif(os.environ.get("QT_QPA_PLATFORM") == "offscreen",
@@ -524,3 +540,13 @@ def test_aide_assistant_parametres():
     assert os.path.isfile(core.P.signature) and pp.b_retirer_sig.isVisibleTo(pp)
     pp.retirer_signature()
     assert not os.path.exists(core.P.signature) and not pp.b_retirer_sig.isVisibleTo(pp)
+    # Tampon : emplacement à part, indépendant de la signature
+    parametres.QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: (os.path.join(E["tmp"], "scan.png"), ""))
+    try:
+        pp.choisir_tampon()
+    finally:
+        parametres.QFileDialog.getOpenFileName = ancien
+    assert os.path.isfile(core.P.tampon) and not os.path.exists(core.P.signature)
+    assert pp.b_retirer_tampon.isVisibleTo(pp) and not pp.b_retirer_sig.isVisibleTo(pp)
+    pp.retirer_tampon()
+    assert not os.path.exists(core.P.tampon) and not pp.b_retirer_tampon.isVisibleTo(pp)

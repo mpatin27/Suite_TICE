@@ -145,6 +145,7 @@ class Chemins:
         self.rapports = os.path.join(racine, "Rapports_Diagnostic")
         self.tickets = os.path.join(racine, "suivi_interventions.csv")
         self.signature = os.path.join(racine, "signature_service.png")   # apposée sur les documents
+        self.tampon = os.path.join(racine, "tampon_service.png")         # apposé par-dessus la signature
 
 
 P = Chemins()
