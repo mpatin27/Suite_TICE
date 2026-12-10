@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta
 
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QFrame, QScrollArea
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QFrame, QScrollArea, QSizePolicy
 
 from .. import core, theme as T, icons
 from ..widgets import Carte, Tuile, PastilleIcone, EnTetePage, EtatVide, libelle
@@ -167,8 +167,14 @@ class PageAccueil(QWidget):
         bas.addLayout(col_d, 2)
         lay.addLayout(bas)
 
+        pied = QHBoxLayout()
         self.pied = libelle("", "Discret")
-        lay.addWidget(self.pied)
+        self.pied.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # chemin long : coupé, jamais élargi
+        pied.addWidget(self.pied, 1)
+        self.version = libelle(f"Suite TICE {core.VERSION}{' (portable)' if core.est_portable() else ''}", "Discret")
+        self.version.setToolTip("Version installée sur ce poste")
+        pied.addWidget(self.version, 0, Qt.AlignRight)
+        lay.addLayout(pied)
         fenetre.service.comptes_changes.connect(self.actualiser)
 
     def _ouvrir(self, cle):
