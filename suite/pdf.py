@@ -155,55 +155,111 @@ def _data_uri(chemin):
         return ""
 
 
-# Tampon apposé comme à la main : légèrement incliné, l'encre laisse voir la signature dessous
-INCLINAISON_TAMPON = -8
-OPACITE_TAMPON = 0.85
+# Tampon apposé comme à la main : gros, encre irrégulière, jamais posé deux fois pareil
+OPACITE_TAMPON = 0.88
 
 
-def dessiner_signature_et_tampon(p, zone, signature, tampon):
-    """Signature centrée dans la zone ; tampon par-dessus, décalé à droite et incliné (ou centré s'il est seul)."""
+def coup_de_tampon(graine=None):
+    """Tirage d'un coup de tampon : inclinaison (jamais droite), décalage et taille, en fractions."""
+    import random
+    r = random.Random(graine)
+    angle = r.choice((-1, 1)) * r.uniform(5, 17) - 2          # un peu plus souvent penché vers la gauche
+    return {"angle": angle, "dx": r.uniform(-0.12, 0.12), "dy": r.uniform(-0.14, 0.14),
+            "echelle": r.uniform(0.93, 1.07), "graine": r.random()}
+
+
+def encrer(img, graine=0.0):
+    """Copie du tampon avec une encre inégale : taches plus claires et un côté moins appuyé."""
+    import random
+    from PyQt5.QtCore import Qt, QPointF
+    from PyQt5.QtGui import QImage, QPainter, QColor, QLinearGradient
+    r = random.Random(graine)
+    res = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    bruit = QImage(18, 18, QImage.Format_ARGB32_Premultiplied)
+    for x in range(18):
+        for y in range(18):
+            a = r.randint(195, 255) if r.random() > 0.12 else r.randint(115, 185)
+            bruit.setPixelColor(x, y, QColor(0, 0, 0, a))
+    bruit = bruit.scaled(res.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    p = QPainter(res)
+    p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    p.drawImage(0, 0, bruit)
+    angle = r.uniform(0, 6.283)
+    import math
+    c = QPointF(res.width() / 2, res.height() / 2)
+    d = QPointF(math.cos(angle) * res.width() / 2, math.sin(angle) * res.height() / 2)
+    g = QLinearGradient(c - d, c + d)
+    g.setColorAt(0, QColor(0, 0, 0, 255))
+    g.setColorAt(1, QColor(0, 0, 0, r.randint(150, 200)))       # côté moins appuyé
+    p.fillRect(res.rect(), g)
+    p.end()
+    return res
+
+
+def _png_data_uri(img):
+    import base64
+    from PyQt5.QtCore import QBuffer, QByteArray, QIODevice
+    octets = QByteArray()
+    tampon = QBuffer(octets)
+    tampon.open(QIODevice.WriteOnly)
+    img.save(tampon, "PNG")
+    return "data:image/png;base64," + base64.b64encode(bytes(octets)).decode("ascii")
+
+
+def dessiner_signature_et_tampon(p, zone, signature, tampon, graine=None):
+    """Signature dans la zone ; tampon gros et penché par-dessus, à droite (ou au centre s'il est seul).
+    Il peut déborder du cadre, comme un vrai coup de tampon."""
     from PyQt5.QtCore import QRectF
+    from PyQt5.QtGui import QPainter
 
     def ajuster(img, w_max, h_max):
         e = min(w_max / img.width(), h_max / img.height())
         return img.width() * e, img.height() * e
 
     if signature is not None:
-        largeur = zone.width() * (0.75 if tampon is not None else 1)
-        w, h = ajuster(signature, largeur, zone.height())
+        largeur = zone.width() * (0.7 if tampon is not None else 1)
+        w, h = ajuster(signature, largeur * 0.62, zone.height() * 0.5)     # taille d'une vraie signature
         p.drawImage(QRectF(zone.x() + (largeur - w) / 2, zone.center().y() - h / 2, w, h), signature)
     if tampon is not None:
-        cote = zone.height() * (1.15 if signature is not None else 1.2)   # seul, il prend toute la place
+        t = coup_de_tampon(graine)
+        cote = zone.height() * (1.6 if signature is not None else 1.6) * t["echelle"]
+        cote = min(cote, zone.width() * 0.62)
         w, h = ajuster(tampon, cote, cote)
-        cx = zone.right() - w / 2 if signature is not None else zone.center().x()
+        cx = (zone.right() - w * 0.42 if signature is not None else zone.center().x()) + t["dx"] * zone.width() * 0.5
+        cy = zone.center().y() + t["dy"] * zone.height()
         p.save()
-        p.translate(cx, zone.center().y())
-        p.rotate(INCLINAISON_TAMPON)
+        p.setCompositionMode(QPainter.CompositionMode_Multiply)
+        p.translate(cx, cy)
+        p.rotate(t["angle"])
         p.setOpacity(OPACITE_TAMPON)
-        p.drawImage(QRectF(-w / 2, -h / 2, w, h), tampon)
+        p.drawImage(QRectF(-w / 2, -h / 2, w, h), encrer(tampon, t["graine"]))
         p.restore()
 
 
-def bloc_signature_et_tampon():
-    """HTML de l'encadré « Service Informatique » des attestations : signature, tampon par-dessus.
+def bloc_signature_et_tampon(graine=None):
+    """HTML de l'encadré « Service Informatique » des attestations : signature, gros tampon penché par-dessus.
     Sans image, la place reste libre pour signer à la main."""
     sig = _data_uri(core.P.signature) if signature_service() is not None else ""
-    tam = _data_uri(core.P.tampon) if tampon_service() is not None else ""
-    if not sig and not tam:
+    img_tampon = tampon_service()
+    if not sig and img_tampon is None:
         return "<br><br><br><br>"
-    haut = 104 if (tam and sig) else 112 if tam else 92      # le tampon seul est affiché en grand
+    haut = 96
     html = f'<div style="position: relative; height: {haut}px; margin-bottom: 2px;">'
     if sig:
-        largeur = "72%" if tam else "100%"
+        largeur = "66%" if img_tampon is not None else "100%"
         html += (f'<div style="position: absolute; left: 0; top: 0; width: {largeur}; height: {haut}px; '
                  f'display: flex; align-items: center; justify-content: center;">'
-                 f'<img src="{sig}" style="max-width: 90%; max-height: 72px;"></div>')
-    if tam:
-        place = "right: 0; width: 45%;" if sig else "left: 0; width: 100%;"
-        html += (f'<div style="position: absolute; top: 0; {place} height: {haut}px; '
-                 f'display: flex; align-items: center; justify-content: center;">'
-                 f'<img src="{tam}" style="max-width: {haut}px; max-height: {haut}px; '
-                 f'transform: rotate({INCLINAISON_TAMPON}deg); opacity: {OPACITE_TAMPON};"></div>')
+                 f'<img src="{sig}" style="max-width: 62%; max-height: 40px;"></div>')
+    if img_tampon is not None:
+        t = coup_de_tampon(graine)
+        cote = round((150 if sig else 140) * t["echelle"])
+        centre_x = (73 if sig else 50) + t["dx"] * 40              # en % de la largeur de l'encadré
+        centre_y = haut / 2 + (0 if sig else 8) + t["dy"] * haut
+        tam = _png_data_uri(encrer(img_tampon, t["graine"]))
+        html += (f'<img src="{tam}" style="position: absolute; width: {cote}px; height: {cote}px; '
+                 f'object-fit: contain; left: calc({centre_x:.1f}% - {cote / 2:.0f}px); '
+                 f'top: {centre_y - cote / 2:.0f}px; transform: rotate({t["angle"]:.1f}deg); '
+                 f'opacity: {OPACITE_TAMPON}; mix-blend-mode: multiply;">')
     return html + "</div>"
 
 
