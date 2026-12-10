@@ -367,6 +367,39 @@ static class Installation
         return File.Exists(ExeInstalle) ? "" : null;
     }
 
+    // Ferme proprement la Suite TICE ouverte (comme un clic sur ×) avant d'installer : Inno, en mode invisible,
+    // abandonne s'il ne peut pas fermer tous ses processus (le moteur web de Qt n'a pas de fenêtre).
+    public static void FermerApplication()
+    {
+        string dossier = Path.GetDirectoryName(ExeInstalle);
+        List<Process> ouverts = Processus(dossier);
+        if (ouverts.Count == 0) return;
+        foreach (Process p in ouverts)
+            if (string.Equals(p.ProcessName, "Suite_TICE", StringComparison.OrdinalIgnoreCase))
+                p.CloseMainWindow();
+        for (int i = 0; i < 40; i++)
+        {
+            Thread.Sleep(500);
+            if (Processus(dossier).Count == 0) return;
+        }
+        throw new ErreurInstallation("La Suite TICE est encore ouverte. Fermez-la, puis cliquez sur « Réessayer ».");
+    }
+
+    static List<Process> Processus(string dossier)
+    {
+        var liste = new List<Process>();
+        string prefixe = dossier.TrimEnd('\\') + "\\";
+        foreach (Process p in Process.GetProcesses())
+        {
+            try
+            {
+                if (p.MainModule.FileName.StartsWith(prefixe, StringComparison.OrdinalIgnoreCase)) liste.Add(p);
+            }
+            catch (Exception) { }   // processus système ou déjà terminé
+        }
+        return liste;
+    }
+
     // Version embarquée (installateur hors ligne), ou null.
     public static string VersionEmbarquee()
     {
@@ -547,11 +580,12 @@ class Fenetre : Form
                     moteur = Reseau.Telecharger(i, dossierTemp, (r, t) => Ui(() => { recu = r; total = t; Invalidate(); }));
                     Ui(() => Aller(Etape.Installation));
                 }
+                Installation.FermerApplication();
                 int code = Moteur.Lancer(moteur, parametres);
+                if (code == 5)
+                    throw new ErreurInstallation("L'installation a été interrompue : un fichier de la Suite TICE est encore utilisé. Fermez la Suite TICE, puis cliquez sur « Réessayer ».");
                 if (code != 0)
-                    throw new ErreurInstallation(code == 5 || code == 2
-                        ? "L'installation a été annulée."
-                        : "L'installation a échoué (code " + code + "). Fermez la Suite TICE si elle est ouverte, puis réessayez.");
+                    throw new ErreurInstallation("L'installation a échoué (code " + code + "). Fermez la Suite TICE si elle est ouverte, puis réessayez.");
                 Ui(() => Aller(Etape.Termine));
             }
             catch (Exception e)
