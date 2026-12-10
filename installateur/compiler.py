@@ -6,7 +6,9 @@ Sans moteur : net-install (télécharge la dernière version sur GitHub).
 Avec moteur : installateur hors ligne (le moteur Inno est embarqué comme ressource « charge »).
 """
 import os
+import re
 import subprocess
+import tempfile
 import sys
 
 ICI = os.path.dirname(os.path.abspath(__file__))
@@ -39,9 +41,18 @@ def compiler(sortie: str, charge: str = None) -> str:
         "/win32icon:" + os.path.join(RACINE, "suite", "ressources", "icone.ico"),
         "/resource:" + os.path.join(ICI, "logo.png") + ",logo.png",
     ]
-    if charge:
-        options.append("/resource:" + os.path.abspath(charge) + ",charge")
-    return compiler_source(os.path.join(ICI, "Installateur.cs"), sortie, options=options)
+    if not charge:
+        return compiler_source(os.path.join(ICI, "Installateur.cs"), sortie, options=options)
+    options.append("/resource:" + os.path.abspath(charge) + ",charge")
+    # Version affichée par la fenêtre : tirée du nom du moteur (Suite_TICE_moteur_v<version>.exe)
+    m = re.match(r"Suite_TICE_moteur_v(.+)\.exe$", os.path.basename(charge), re.I)
+    with tempfile.TemporaryDirectory() as d:
+        if m:
+            fichier = os.path.join(d, "version.txt")
+            with open(fichier, "w", encoding="utf-8") as f:
+                f.write(m.group(1))
+            options.append("/resource:" + fichier + ",version")
+        return compiler_source(os.path.join(ICI, "Installateur.cs"), sortie, options=options)
 
 
 if __name__ == "__main__":
