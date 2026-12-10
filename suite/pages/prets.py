@@ -7,9 +7,11 @@ from datetime import datetime, timedelta
 from PyQt5.QtCore import Qt, QStringListModel
 from PyQt5.QtGui import QColor, QFont
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QTableWidget, QTableWidgetItem,
-                             QCompleter, QStackedWidget, QHeaderView, QGridLayout, QSpinBox, QScrollArea, QFrame)
+                             QCompleter, QStackedWidget, QHeaderView, QGridLayout, QSpinBox, QScrollArea, QFrame,
+                             QPushButton)
 
 from .. import core, theme as T, pdf
+from ..reglages import reglages
 from ..widgets import (Carte, EnTetePage, Segments, ChampRecherche, ChampDate, DialogueBase, bouton, libelle,
                        configurer_table, EtatVide, toast, toast_annulable, confirmer, erreur)
 
@@ -37,6 +39,94 @@ def _cellule_actions(*boutons):
     for b in boutons:
         hl.addWidget(b)
     return cell
+
+
+class DialogueEtiquettes(DialogueBase):
+    """Planche d'étiquettes entamée : on décoche les cases déjà utilisées, seules les autres sont imprimées.
+    La planche restante est mémorisée sur ce poste pour la prochaine impression."""
+
+    CLE = "etiquettes/occupees"
+
+    def __init__(self, parent, nb):
+        super().__init__(parent, "Imprimer les étiquettes", "code_barres", T.BLEU, 460)
+        self.nb = nb
+        valeur = str(reglages().value(self.CLE, "") or "")
+        self.occupees = {int(c) for c in valeur.split(",") if c.strip().isdigit() and int(c) < pdf.CASES_PLANCHE}
+        aide = libelle("Planche de 3 × 8 étiquettes (70 × 37 mm). Cliquez sur les cases déjà utilisées "
+                       "pour qu'aucune étiquette n'y soit imprimée.", "Discret")
+        aide.setWordWrap(True)
+        self.zone.addWidget(aide)
+        planche = QFrame()
+        planche.setStyleSheet(f"QFrame {{ background: {T.SURFACE_ALT}; border: 1px solid {T.BORDURE}; border-radius: 8px; }}")
+        grille = QGridLayout(planche)
+        grille.setContentsMargins(14, 12, 14, 12)
+        grille.setSpacing(6)
+        self.cases = []
+        for i in range(pdf.CASES_PLANCHE):
+            b = QPushButton()
+            b.setFixedSize(112, 40)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _c, n=i: self.basculer(n))
+            grille.addWidget(b, i // 3, i % 3)
+            self.cases.append(b)
+        h = QHBoxLayout()
+        h.addStretch()
+        h.addWidget(planche)
+        h.addStretch()
+        self.zone.addLayout(h)
+        self.resume = libelle("", "Discret")
+        self.resume.setWordWrap(True)
+        self.zone.addWidget(self.resume)
+        b_neuve = bouton("Planche neuve", "rafraichir", "fantome")
+        b_neuve.clicked.connect(self.planche_neuve)
+        self.boutons.insertWidget(0, b_neuve)
+        b_annuler = bouton("Annuler", variant="secondaire")
+        b_annuler.clicked.connect(self.reject)
+        b_imprimer = bouton("Imprimer", "imprimer", "primaire")
+        b_imprimer.clicked.connect(self.accept)
+        self.boutons.addWidget(b_annuler)
+        self.boutons.addWidget(b_imprimer)
+        self.actualiser()
+
+    def libres(self):
+        return [i for i in range(pdf.CASES_PLANCHE) if i not in self.occupees]
+
+    def basculer(self, n):
+        self.occupees ^= {n}
+        self.actualiser()
+
+    def planche_neuve(self):
+        self.occupees = set()
+        self.actualiser()
+
+    def actualiser(self):
+        positions = pdf.positions_etiquettes(self.nb, self.libres())
+        ici = {c: rang for rang, (pl, c) in enumerate(positions, 1) if pl == 0}
+        for i, b in enumerate(self.cases):
+            if i in self.occupees:
+                b.setText("Utilisée")
+                b.setToolTip("Case déjà utilisée : cliquez si elle est encore sur la planche")
+                style = f"background: {T.FOND}; color: {T.TEXTE_PALE}; border: 1px dashed {T.BORDURE_FORTE};"
+            elif i in ici:
+                b.setText(str(ici[i]))
+                b.setToolTip("Recevra une étiquette")
+                style = f"background: {T.BLEU_DOUX}; color: {T.BLEU}; border: 1px solid {T.BLEU}; font-weight: 600;"
+            else:
+                b.setText("")
+                b.setToolTip("Case libre")
+                style = f"background: {T.SURFACE}; color: {T.TEXTE_DOUX}; border: 1px solid {T.BORDURE_FORTE};"
+            b.setStyleSheet(f"QPushButton {{ {style} border-radius: 5px; }}")
+        sur_planche = len(ici)
+        reste = self.nb - sur_planche
+        neuves = -(-reste // pdf.CASES_PLANCHE)
+        texte = core.nb(self.nb, "étiquette", "étiquettes") + f" : {sur_planche} sur cette planche"
+        if reste:
+            texte += f", {reste} sur " + ("une planche neuve" if neuves == 1 else f"{neuves} planches neuves")
+        self.resume.setText(texte + ".")
+
+    def memoriser(self, positions):
+        reste = pdf.cases_occupees_apres(self.occupees, positions)
+        reglages().setValue(self.CLE, ",".join(str(c) for c in sorted(reste)))
 
 
 class DialogueArticle(DialogueBase):
@@ -668,11 +758,16 @@ class PagePrets(QWidget):
         if not liste:
             toast(self, "Ajoutez du matériel avec une quantité pour imprimer des étiquettes", "info")
             return
+        dlg = DialogueEtiquettes(self, len(liste))
+        if dlg.exec_() != dlg.Accepted:
+            return
+        libres = dlg.libres()
         chemin = core.fichier_impression(f"Etiquettes_{len(liste)}.pdf")
         try:
-            pdf.etiquettes(liste, chemin)
+            pdf.etiquettes(liste, chemin, libres)
         except Exception as e:
             erreur(self, "Étiquettes impossibles", str(e))
             return
+        dlg.memoriser(pdf.positions_etiquettes(len(liste), libres))
         core.ouvrir_fichier(chemin)
         toast(self, core.nb(len(liste), "étiquette", "étiquettes") + " : planche de 3 × 8 étiquettes de 70 × 37 mm", "info")

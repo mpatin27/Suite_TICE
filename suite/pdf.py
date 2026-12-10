@@ -406,10 +406,37 @@ class GenerateurAttestation(QObject):
             self.page = None
 
 
-def etiquettes(liste, chemin):
+CASES_PLANCHE = 24       # 3 colonnes × 8 lignes
+
+
+def positions_etiquettes(n, libres=None):
+    """Emplacements [(planche, case)] de n étiquettes : d'abord les cases libres de la planche entamée
+    (toutes si libres vaut None, aucune si elle est vide), dans l'ordre, puis des planches neuves."""
+    libres = sorted(set(libres)) if libres else list(range(CASES_PLANCHE)) if libres is None else []
+    res = [(0, c) for c in libres[:n]]
+    planche = 1 if libres else 0
+    while len(res) < n:
+        res += [(planche, c) for c in range(min(CASES_PLANCHE, n - len(res)))]
+        planche += 1
+    return res
+
+
+def cases_occupees_apres(occupees, positions):
+    """Cases déjà utilisées de la planche qui reste en main après l'impression (vide : planche neuve)."""
+    if not positions:
+        return set(occupees)
+    derniere = positions[-1][0]
+    cases = {c for pl, c in positions if pl == derniere}
+    if derniere == 0:
+        cases |= set(occupees)
+    return set() if len(cases) >= CASES_PLANCHE else cases
+
+
+def etiquettes(liste, chemin, libres=None):
     """
     Planche A4 d'étiquettes à code-barres (3 × 8 étiquettes de 70 × 37 mm, format courant).
     liste : [(code, libellé)], ex. [("CPC-03", "Chargeur PC n° 3")].
+    libres : cases encore disponibles de la planche entamée (0 à 23, de gauche à droite et de haut en bas).
     """
     from PyQt5.QtCore import QRectF, Qt
     from PyQt5.QtGui import QPainter, QFont, QColor
@@ -425,10 +452,11 @@ def etiquettes(liste, chemin):
     marge_haut = (297.0 - lignes * haut) / 2
     p = QPainter(printer)
     try:
-        for i, (code, libelle_txt) in enumerate(liste):
-            if i and i % (colonnes * lignes) == 0:
+        planche = 0
+        for (code, libelle_txt), (pl, pos) in zip(liste, positions_etiquettes(len(liste), libres)):
+            while planche < pl:
                 printer.newPage()
-            pos = i % (colonnes * lignes)
+                planche += 1
             x0 = (pos % colonnes) * larg * mm
             y0 = (marge_haut + (pos // colonnes) * haut) * mm
             interieur = QRectF(x0 + 4 * mm, y0 + 3 * mm, (larg - 8) * mm, (haut - 6) * mm)

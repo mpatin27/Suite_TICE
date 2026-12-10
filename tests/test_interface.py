@@ -351,13 +351,55 @@ def test_intervention_supprimee_ailleurs():
 # Prêts, inventaire, douchette
 # ---------------------------------------------------------------------------
 
-def test_inventaire_etiquettes_et_douchette():
+def test_planche_d_etiquettes_entamee():
+    from suite import pdf
+    # Cases libres de la planche en cours d'abord, dans l'ordre, puis planches neuves
+    assert pdf.positions_etiquettes(5, [10, 3, 4]) == [(0, 3), (0, 4), (0, 10), (1, 0), (1, 1)]
+    assert pdf.positions_etiquettes(3, None) == [(0, 0), (0, 1), (0, 2)]
+    assert pdf.positions_etiquettes(2, []) == [(0, 0), (0, 1)]                     # planche entièrement utilisée
+    assert pdf.positions_etiquettes(30, None)[-1] == (1, 5)
+    # Cases encore libres sur la planche qui reste en main après l'impression
+    assert pdf.cases_occupees_apres({0, 1}, pdf.positions_etiquettes(2, [2, 3, 7])) == {0, 1, 2, 3}
+    assert pdf.cases_occupees_apres({0}, pdf.positions_etiquettes(26, list(range(1, 24)))) == {0, 1, 2}
+    assert pdf.cases_occupees_apres(set(), pdf.positions_etiquettes(24, None)) == set()   # planche finie : neuve
+    assert pdf.cases_occupees_apres(set(range(20)), pdf.positions_etiquettes(4, list(range(20, 24)))) == set()
+
+
+def test_choix_des_cases_d_etiquettes(monkeypatch):
+    from suite.pages import prets as page_prets
+    from suite.reglages import reglages
+    reglages().setValue("etiquettes/occupees", "0,1")
+    dlg = page_prets.DialogueEtiquettes(E["fen"], 5)
+    assert dlg.occupees == {0, 1}                       # la planche entamée est retrouvée
+    dlg.cases[2].click()                                # case déjà décollée : exclue
+    assert dlg.libres() == list(range(3, 24))
+    assert "5 sur cette planche" in dlg.resume.text()
+    dlg.planche_neuve()
+    assert dlg.libres() == list(range(24))
+    dlg.close()
+
+    core.enregistrer_inventaire([{"id": "1", "materiel": "Chargeur PC", "quantite": 3, "note": ""}])
+    reglages().setValue("etiquettes/occupees", "0,1,2,3")
+
+    class Accepte(page_prets.DialogueEtiquettes):
+        def exec_(self):
+            return self.Accepted
+    monkeypatch.setattr(page_prets, "DialogueEtiquettes", Accepte)
+    E["ouverts"].clear()
+    E["fen"].p_prets.etiquettes(None)
+    assert E["ouverts"] and os.path.getsize(E["ouverts"][-1]) > 1000
+    assert reglages().value("etiquettes/occupees") == "0,1,2,3,4,5,6"      # 3 étiquettes posées après les 4 cases utilisées
+
+
+def test_inventaire_etiquettes_et_douchette(monkeypatch):
     fen = E["fen"]
     core.enregistrer_inventaire([{"id": "1", "materiel": "Chargeur PC", "quantite": 3, "note": ""}])
     pp = fen.p_prets
     fen.aller("prets")
     QApplication.processEvents()
     E["ouverts"].clear()
+    from suite.pages import prets as page_prets
+    monkeypatch.setattr(page_prets.DialogueEtiquettes, "exec_", lambda self: self.Accepted)
     pp.etiquettes(None)
     assert E["ouverts"] and os.path.getsize(E["ouverts"][-1]) > 1000
     pp.scanner("cpc-02")
