@@ -15,7 +15,8 @@ DisableDirPage=yes
 DefaultGroupName=Suite TICE
 DisableProgramGroupPage=yes
 OutputDir=.\Sortie_Setup
-OutputBaseFilename=Setup_Suite_TICE_v{#AppVersion}
+; Moteur invisible : embarqué dans Setup_Suite_TICE_v<version>.exe (installateur graphique, dossier installateur/)
+OutputBaseFilename=Suite_TICE_moteur_v{#AppVersion}
 SetupIconFile=icone.ico
 UninstallDisplayIcon={app}\Suite_TICE.exe
 Compression=lzma2
@@ -65,7 +66,7 @@ Name: "{group}\Désinstaller la Suite TICE"; Filename: "{uninstallexe}"; Check: 
 Filename: "{app}\Suite_TICE.exe"; Description: "Ouvrir la Suite TICE"; Flags: nowait postinstall skipifsilent
 ; Mise à jour lancée depuis l'application (/SILENT ou /VERYSILENT) : on la rouvre automatiquement.
 ; --apres-maj : l'application attend la fin de l'installateur (SetupMutex) avant de démarrer.
-Filename: "{app}\Suite_TICE.exe"; Parameters: "--apres-maj"; Flags: nowait; Check: WizardSilent
+Filename: "{app}\Suite_TICE.exe"; Parameters: "--apres-maj"; Flags: nowait; Check: Relancer
 
 [Code]
 const
@@ -100,9 +101,24 @@ begin
   Result := True;
 end;
 
+// /SANSRELANCE : l'installateur graphique ouvre lui-même l'application (bouton « Ouvrir la Suite TICE »).
+function Relancer: Boolean;
+var
+  I: Integer;
+begin
+  Result := WizardSilent;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/SANSRELANCE') = 0 then
+      Result := False;
+end;
+
+// /BUREAU=0 : option « Créer un raccourci sur le Bureau » décochée.
 function RaccourciBureau: Boolean;
 begin
-  Result := (not DejaInstallee) or FileExists(ExpandConstant('{userdesktop}\Suite TICE.lnk'));
+  if ExpandConstant('{param:BUREAU|1}') = '0' then
+    Result := False
+  else
+    Result := (not DejaInstallee) or FileExists(ExpandConstant('{userdesktop}\Suite TICE.lnk'));
 end;
 
 // Déploiement par script (GPO, WAPT) : Setup.exe /VERYSILENT /DOSSIER="\\serveur\partage" /PORTAIL="https://..."

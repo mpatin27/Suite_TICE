@@ -275,6 +275,8 @@ def test_installateur_sans_droits_admin():
     # Aucun identifiant de barre des tâches imposé à l'exe ni à ses raccourcis : sinon la fenêtre ouverte
     # apparaît à côté de l'icône épinglée au lieu de s'y ranger
     assert "AppUserModelID:" not in iss
+    assert "OutputBaseFilename=Suite_TICE_moteur_v{#AppVersion}" in iss
+    assert "SANSRELANCE" in iss and "{param:BUREAU|1}" in iss
     with open(os.path.join(os.path.dirname(__file__), "..", "suite", "main.py"), encoding="utf-8") as f:
         source = f.read()
     assert re.search(r"if not core\.est_compile\(\):\s+try:\s+ctypes\.windll\.shell32\.SetCurrentProcessExplicit", source)
