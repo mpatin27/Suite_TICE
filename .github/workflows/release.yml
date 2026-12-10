@@ -85,13 +85,25 @@ jobs:
           & $iscc.FullName "/DAppVersion=$env:VERSION" Setup_exe/script_setup.iss
           if ($LASTEXITCODE -ne 0) { throw "Échec d'Inno Setup" }
 
+      - name: Signature du moteur d'installation (avant de l'embarquer)
+        if: vars.SIGNATURE_AZURE == 'oui'
+        uses: ./.github/actions/signature
+        with:
+          dossier: ${{ github.workspace }}\Setup_exe\Sortie_Setup
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.SIGNATURE_ENDPOINT }}
+          compte: ${{ vars.SIGNATURE_COMPTE }}
+          profil: ${{ vars.SIGNATURE_PROFIL }}
+
       - name: Installateur graphique (hors ligne et net-install)
         shell: pwsh
         run: |
           $sortie = "Setup_exe/Sortie_Setup"
           python installateur/compiler.py "$sortie/Setup_Suite_TICE_v${env:VERSION}.exe" "$sortie/Suite_TICE_moteur_v${env:VERSION}.exe"
           if ($LASTEXITCODE -ne 0) { throw "Échec de l'installateur hors ligne" }
-          python installateur/compiler.py "$sortie/Installer_Suite_TICE.exe"
+          python installateur/compiler.py "$sortie/Suite_TICE_Installer.exe"
           if ($LASTEXITCODE -ne 0) { throw "Échec du net-install" }
           # Le moteur Inno n'est jamais publié seul : il est embarqué dans l'installateur hors ligne
           Remove-Item "$sortie/Suite_TICE_moteur_v${env:VERSION}.exe"
@@ -124,4 +136,4 @@ jobs:
         with:
           name: Suite TICE ${{ env.VERSION }}
           prerelease: ${{ env.PREVERSION }}
-          files: Setup_exe/Sortie_Setup/Installer_Suite_TICE.exe
+          files: Setup_exe/Sortie_Setup/Suite_TICE_Installer.exe

@@ -32,7 +32,7 @@ static class Programme
     [STAThread]
     static int Main(string[] args)
     {
-        if (EstSilencieux(args))
+        if (EstSilencieux(Moteur.ParametresBruts()))
             return Silencieux.Executer();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -40,9 +40,11 @@ static class Programme
         return 0;
     }
 
-    static bool EstSilencieux(string[] args)
+    // Découpe la ligne comme Inno (règles Delphi : un guillemet ouvre ou ferme, sans échappement).
+    // Les règles de .NET (args) traitent \" comme un guillemet échappé : un /DOSSIER="C:\x\" avalerait /VERYSILENT.
+    static bool EstSilencieux(string parametres)
     {
-        foreach (string a in args)
+        foreach (string a in Moteur.DecouperCommeInno(parametres))
             if (string.Equals(a, "/SILENT", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(a, "/VERYSILENT", StringComparison.OrdinalIgnoreCase))
                 return true;
@@ -147,6 +149,25 @@ static class Moteur
         return ligne.Substring(fin).TrimStart(' ', '\t');
     }
 
+    public static List<string> DecouperCommeInno(string ligne)
+    {
+        var liste = new List<string>();
+        var courant = new StringBuilder();
+        bool guillemets = false, jeton = false;
+        foreach (char c in ligne)
+        {
+            if (c == '"') { guillemets = !guillemets; jeton = true; }
+            else if ((c == ' ' || c == '\t') && !guillemets)
+            {
+                if (jeton) liste.Add(courant.ToString());
+                courant.Length = 0; jeton = false;
+            }
+            else { courant.Append(c); jeton = true; }
+        }
+        if (jeton) liste.Add(courant.ToString());
+        return liste;
+    }
+
     // Paramètre construit par l'installateur (fenêtre) : entre guillemets s'il contient un espace.
     // Inno ne connaît pas d'échappement : un guillemet dans la valeur est retiré.
     public static string Citer(string valeur)
@@ -225,12 +246,21 @@ static class Reseau
             HttpWebRequest r = Requete(url, 15000);
             r.Accept = "application/vnd.github+json";
             using (var reponse = (HttpWebResponse)r.GetResponse())
-            using (var lecteur = new StreamReader(reponse.GetResponseStream(), Encoding.UTF8))
-                json = lecteur.ReadToEnd();
+            using (var corps = new MemoryStream())
+            {
+                reponse.GetResponseStream().CopyTo(corps);
+                if (reponse.ContentLength > 0 && corps.Length < reponse.ContentLength)
+                    throw new IOException("réponse incomplète");
+                json = Encoding.UTF8.GetString(corps.ToArray());
+            }
         }
         catch (WebException e)
         {
             throw new ErreurInstallation("Impossible de joindre GitHub : " + MessageReseau(e) + ".");
+        }
+        catch (IOException)
+        {
+            throw new ErreurInstallation("Impossible de joindre GitHub : connexion interrompue.");
         }
         try
         {
@@ -556,7 +586,7 @@ class Fenetre : Form
         new Thread(() =>
         {
             try { InfoVersion i = Reseau.DerniereVersion(); Ui(() => { info = i; version = i.Version; Invalidate(); }); }
-            catch (ErreurInstallation) { }   // signalé au clic sur « Installer »
+            catch (Exception) { }   // signalé au clic sur « Installer »
         }) { IsBackground = true }.Start();
     }
 

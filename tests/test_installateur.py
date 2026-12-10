@@ -33,7 +33,7 @@ def binaires(tmp_path_factory):
     return {"dossier": d, "faux": faux, "hors_ligne": hors_ligne}
 
 
-def lancer(exe, args, dossier, code=None, env_sup=None):
+def lancer(exe, args, dossier, code=None, env_sup=None, brut=None):
     """Lance l'installateur avec un %TEMP% neuf ; renvoie (code, ligne reçue par le faux moteur ou None, temp)."""
     temp = dossier / f"temp_{len(os.listdir(dossier))}"
     temp.mkdir()
@@ -42,7 +42,11 @@ def lancer(exe, args, dossier, code=None, env_sup=None):
     if code is not None:
         env["FAUX_MOTEUR_CODE"] = str(code)
     env.update(env_sup or {})
-    p = subprocess.run([exe] + args, env=env, timeout=120)
+    try:
+        p = subprocess.run(brut or [exe] + args, env=env, timeout=30)
+    except subprocess.TimeoutExpired:
+        subprocess.run(["taskkill", "/F", "/IM", os.path.basename(exe)], capture_output=True)
+        raise AssertionError("l'installateur ne s'est pas terminé (fenêtre ouverte ?)")
     recu = sortie.read_text(encoding="utf-8") if sortie.exists() else None
     return p.returncode, recu, temp
 
@@ -57,6 +61,15 @@ def test_hors_ligne_silencieux_transmet_les_parametres(binaires):
     assert recu is not None, "le moteur n'a pas été lancé"
     # Les paramètres arrivent à l'identique, caractère pour caractère, après le nom du moteur
     assert recu.endswith(" " + subprocess.list2cmdline(args))
+
+
+def test_silencieux_detecte_apres_un_chemin_finissant_par_barre(binaires):
+    # Script GPO : /DOSSIER="C:\\x\\" puis /VERYSILENT. Selon les règles Microsoft, \\" échappe le guillemet
+    # et /VERYSILENT serait avalé ; Inno (règles Delphi) le voit : l'installateur doit le voir aussi.
+    ligne = '"' + binaires["hors_ligne"] + '" /DOSSIER="C:\\x\\" /VERYSILENT /SUPPRESSMSGBOXES'
+    code, recu, _ = lancer(binaires["hors_ligne"], [], binaires["dossier"], brut=ligne)
+    assert code == 0 and recu is not None
+    assert recu.endswith(' /DOSSIER="C:\\x\\" /VERYSILENT /SUPPRESSMSGBOXES')
 
 
 def test_code_de_sortie_transmis(binaires):
@@ -89,7 +102,8 @@ def faux_github(binaires):
     """Serveur local : /latest (JSON de l'API GitHub) et /fichier (l'installateur hors ligne)."""
     with open(binaires["hors_ligne"], "rb") as f:
         contenu = f.read()
-    etat = {"digest": "sha256:" + hashlib.sha256(contenu).hexdigest(), "statut": 200, "tronque": False}
+    etat = {"digest": "sha256:" + hashlib.sha256(contenu).hexdigest(), "statut": 200, "tronque": False,
+            "json_tronque": False}
 
     class Gestionnaire(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -101,7 +115,7 @@ def faux_github(binaires):
                 return
             if self.path == "/latest":
                 corps = json.dumps({"tag_name": "v9.9", "assets": [
-                    {"name": "Installer_Suite_TICE.exe", "size": 1, "digest": "sha256:00",
+                    {"name": "Suite_TICE_Installer.exe", "size": 1, "digest": "sha256:00",
                      "browser_download_url": f"http://127.0.0.1:{port}/autre"},
                     {"name": "Setup_Suite_TICE_v9.9.exe", "size": len(contenu), "digest": etat["digest"],
                      "browser_download_url": f"http://127.0.0.1:{port}/fichier"},
@@ -112,14 +126,15 @@ def faux_github(binaires):
             self.send_header("Content-Length", str(len(corps)))
             self.end_headers()
             try:
-                self.wfile.write(corps[:len(corps) // 2] if etat["tronque"] and self.path == "/fichier" else corps)
+                coupe = etat["tronque"] if self.path == "/fichier" else etat["json_tronque"]
+                self.wfile.write(corps[:len(corps) // 2] if coupe else corps)
             except OSError:
                 pass
 
     serveur = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Gestionnaire)
     port = serveur.server_address[1]
     threading.Thread(target=serveur.serve_forever, daemon=True).start()
-    net = compiler.compiler(str(binaires["dossier"] / "Installer_Suite_TICE.exe"))
+    net = compiler.compiler(str(binaires["dossier"] / "Suite_TICE_Installer.exe"))
     yield {"net": net, "etat": etat, "env": {"SUITE_TICE_API": f"http://127.0.0.1:{port}/latest"},
            "digest": etat["digest"]}
     serveur.shutdown()
@@ -128,7 +143,7 @@ def faux_github(binaires):
 @pytest.fixture
 def github(faux_github):
     yield faux_github
-    faux_github["etat"].update(digest=faux_github["digest"], statut=200, tronque=False)
+    faux_github["etat"].update(digest=faux_github["digest"], statut=200, tronque=False, json_tronque=False)
 
 
 def journal(temp):
@@ -163,3 +178,10 @@ def test_telechargement_tronque_refuse(binaires, github):
     code, recu, temp = lancer(github["net"], ["/VERYSILENT"], binaires["dossier"], env_sup=github["env"])
     assert code != 0 and recu is None
     assert "Téléchargement in" in journal(temp)          # incomplet ou interrompu, jamais une trace .NET
+
+
+def test_reponse_github_coupee_lisible(binaires, github):
+    github["etat"]["json_tronque"] = True
+    code, recu, temp = lancer(github["net"], ["/VERYSILENT"], binaires["dossier"], env_sup=github["env"])
+    assert code != 0 and recu is None
+    assert "connexion interrompue" in journal(temp) and "   at " not in journal(temp)   # pas de trace .NET

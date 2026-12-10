@@ -283,9 +283,52 @@ def test_installateur_sans_droits_admin():
 
 
 def test_choix_de_l_installateur():
-    net = {"name": "Installer_Suite_TICE.exe"}
+    net = {"name": "Suite_TICE_Installer.exe"}
     hors_ligne = {"name": "Setup_Suite_TICE_v5.5.exe"}
     zip_ = {"name": "Suite_TICE_v5.5_portable.zip"}
     assert choisir_installateur([net, hors_ligne, zip_]) is hors_ligne     # jamais le net-install
     assert choisir_installateur([{"name": "Setup_Suite_TICE_v5.4.exe"}])["name"] == "Setup_Suite_TICE_v5.4.exe"
     assert choisir_installateur([zip_]) is None
+
+
+def _release_yml():
+    with open(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "release.yml"), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_hors_ligne_premier_exe_pour_les_anciennes_versions():
+    # Les 5.4.x prennent le premier .exe de la liste de l'API GitHub, triée par nom (sans tenir compte
+    # de la casse) et non par ordre d'envoi : ce doit être l'installateur hors ligne, jamais le net-install.
+    noms = [n.replace("${{ env.VERSION }}", "5.5")
+            for n in re.findall(r"^\s+(?:files: )?Setup_exe/Sortie_Setup/(\S.*\.exe)\s*$", _release_yml(), re.M)]
+    assert len(noms) == 2
+    premier = sorted(noms, key=str.lower)[0]
+    assert premier == "Setup_Suite_TICE_v5.5.exe"
+    assert choisir_installateur([{"name": n} for n in sorted(noms, key=str.lower)])["name"] == premier
+
+
+def test_moteur_signe_avant_d_etre_embarque():
+    yml = _release_yml()
+    inno = yml.index("name: Installateur (Inno Setup)")
+    graphique = yml.index("name: Installateur graphique")
+    assert "uses: ./.github/actions/signature" in yml[inno:graphique]
+
+
+def test_deploiement_limite_github_documentee():
+    with open(os.path.join(os.path.dirname(__file__), "..", "DEPLOIEMENT.md"), encoding="utf-8") as f:
+        assert "60 requêtes" in f.read()
+
+
+def test_config_deploiement_fusionnee(tmp_path, monkeypatch):
+    # L'installateur (/DOSSIER, /PORTAIL ou options de la fenêtre) n'écrit que les réglages fournis ;
+    # l'application les fusionne au démarrage sans perdre les autres.
+    monkeypatch.setattr(core, "get_install_dir", lambda: str(tmp_path))
+    (tmp_path / "config_lobby.json").write_text(json.dumps({"dossier_donnees": "\\\\srv\\tice", "theme": "sombre"}), encoding="utf-8")
+    (tmp_path / "config_deploiement.json").write_text(json.dumps({"url_portail": "https://p.fr", "assistant_fait": True}), encoding="utf-8")
+    cfg = core.charger_config()
+    assert cfg == {"dossier_donnees": "\\\\srv\\tice", "theme": "sombre", "url_portail": "https://p.fr", "assistant_fait": True}
+    assert not (tmp_path / "config_deploiement.json").exists()
+    assert core.charger_config() == cfg
+    with open(os.path.join(os.path.dirname(__file__), "..", "Setup_exe", "script_setup.iss"), encoding="utf-8-sig") as f:
+        iss = f.read()
+    assert "config_deploiement.json" in iss and "{app}\\config_lobby.json" not in iss

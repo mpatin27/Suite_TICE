@@ -4,12 +4,12 @@ Trois fichiers sont joints à chaque version dans les Releases du dépôt GitHub
 
 | Fichier | Taille | Usage | Mises à jour |
 |---|---|---|---|
-| `Installer_Suite_TICE.exe` (net-install) | ~200 Ko | Installe toujours la dernière version, téléchargée sur GitHub | Automatiques |
+| `Suite_TICE_Installer.exe` (net-install) | ~200 Ko | Installe toujours la dernière version, téléchargée sur GitHub | Automatiques |
 | `Setup_Suite_TICE_v<version>.exe` (hors ligne) | ~100 Mo | Poste sans Internet, ou déploiement par script | Automatiques |
 | `Suite_TICE_v<version>_portable.zip` | ~140 Mo | Clé USB, poste sans droits d'installation | Manuelles, depuis la page GitHub |
 
 Le net-install garde le même nom d'une version à l'autre. Lien permanent vers la dernière version :
-`https://github.com/mpatin27/Suite_TICE/releases/latest/download/Installer_Suite_TICE.exe`
+`https://github.com/mpatin27/Suite_TICE/releases/latest/download/Suite_TICE_Installer.exe`
 
 Les deux installateurs ouvrent la même fenêtre aux couleurs du service (« Installer », barre de progression, « Ouvrir la Suite TICE »). Ils ne demandent jamais de droits administrateur. « Options d'installation » permet de choisir le dossier des données partagé, l'adresse du portail et le raccourci sur le Bureau. Le net-install passe par le proxy de Windows, avec la même identification que le navigateur.
 
@@ -34,7 +34,9 @@ Depuis la 5.4, l'installateur ne demande jamais de droits administrateur (aucune
 
 Lancé avec `/SILENT` ou `/VERYSILENT`, l'installateur n'affiche aucune fenêtre et transmet ses paramètres tels quels au moteur d'installation (Inno Setup). Les scripts existants restent donc valables. Le net-install accepte les mêmes paramètres ; en cas d'erreur réseau, il la note dans `%TEMP%\SuiteTICE_installateur.log`.
 
-Avec `/DOSSIER` ou `/PORTAIL`, l'installateur réécrit `config_lobby.json` avec ces valeurs et désactive l'assistant de premier lancement. Le thème et les autres réglages de ce fichier repartent alors des valeurs par défaut. Sans ces paramètres, une configuration existante est conservée.
+Pour un déploiement par script, utilisez l'installateur hors ligne, déposé sur un partage : GitHub limite les requêtes anonymes à 60 requêtes par heure et par adresse IP, et tous les postes du lycée sortent sur Internet avec la même adresse. Au-delà, le net-install échoue (« accès refusé »).
+
+Avec `/DOSSIER` ou `/PORTAIL`, seules les valeurs fournies remplacent celles de `config_lobby.json`, au prochain démarrage de l'application ; les autres réglages (thème, etc.) sont conservés et l'assistant de premier lancement est désactivé.
 
 Pour ne pas réinstaller à chaque connexion, testez d'abord la présence de l'exécutable :
 

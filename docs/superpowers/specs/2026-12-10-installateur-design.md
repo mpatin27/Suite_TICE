@@ -72,10 +72,10 @@ Si on lui passe `/SILENT` ou `/VERYSILENT`, le programme n'affiche aucune fenêt
 
 - Chaque version contient trois fichiers, envoyés dans cet ordre :
   1. `Setup_Suite_TICE_v<version>.exe` (hors ligne, interface graphique et mode silencieux) ;
-  2. `Installer_Suite_TICE.exe` (net-install, nom fixe) ;
+  2. `Suite_TICE_Installer.exe` (net-install, nom fixe) ;
   3. le zip portable.
 - L'installateur Inno nu n'est plus publié : il est embarqué dans le fichier 1.
-- Lien permanent du net-install : `https://github.com/mpatin27/Suite_TICE/releases/latest/download/Installer_Suite_TICE.exe`.
+- Lien permanent du net-install : `https://github.com/mpatin27/Suite_TICE/releases/latest/download/Suite_TICE_Installer.exe`.
 - La recherche de mise à jour de l'application (5.5 et suivantes) choisit le fichier par son nom (`Setup_Suite_TICE_v`) et non plus « le premier `.exe` ».
 - `release.yml` compile l'installateur avec le `csc.exe` du runner, après Inno.
 

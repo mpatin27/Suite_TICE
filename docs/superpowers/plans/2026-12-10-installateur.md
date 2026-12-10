@@ -19,7 +19,7 @@ Avec `/SILENT` ou `/VERYSILENT`, aucune fenêtre ne s'affiche et tous les param�
 - Aucune élévation : manifeste `requestedExecutionLevel level="asInvoker"`, jamais de code de sortie 740.
 - Noms de fichiers publiés :
   - `Setup_Suite_TICE_v<version>.exe` (hors ligne, publié en premier) ;
-  - `Installer_Suite_TICE.exe` (net-install, nom fixe) ;
+  - `Suite_TICE_Installer.exe` (net-install, nom fixe) ;
   - `Suite_TICE_v<version>_portable.zip`.
 - Moteur Inno renommé `Suite_TICE_moteur_v<version>.exe`, jamais publié seul.
 - Dépôt : `mpatin27/Suite_TICE` ; API `https://api.github.com/repos/mpatin27/Suite_TICE/releases/latest`. La variable d'environnement `SUITE_TICE_API` remplace cette URL (tests uniquement).
@@ -162,16 +162,16 @@ Avec `/SILENT` ou `/VERYSILENT`, aucune fenêtre ne s'affiche et tous les param�
 **Interfaces:**
 - Produces: `mises_a_jour.choisir_installateur(assets: list[dict]) -> dict | None`. Il renvoie le fichier dont le nom commence par `Setup_Suite_TICE_v` et finit par `.exe`, sinon le premier `.exe` (compatibilité avec les anciennes versions publiées).
 
-- [ ] **Step 1: Write the failing test.** `test_choix_de_l_installateur` : avec `[Installer_Suite_TICE.exe, Setup_Suite_TICE_v5.5.exe, zip]` → renvoie `Setup_…` ; avec `[Setup_Suite_TICE_v5.4.exe]` → ce fichier ; avec `[zip]` → `None`.
+- [ ] **Step 1: Write the failing test.** `test_choix_de_l_installateur` : avec `[Suite_TICE_Installer.exe, Setup_Suite_TICE_v5.5.exe, zip]` → renvoie `Setup_…` ; avec `[Setup_Suite_TICE_v5.4.exe]` → ce fichier ; avec `[zip]` → `None`.
 - [ ] **Step 2:** FAIL. **Step 3:** Implémenter et brancher dans `VerificationMaj.run`. **Step 4:** PASS.
 - [ ] **Step 5: `build.ps1`.** Après Inno :
   - `py -3 installateur\compiler.py Setup_exe\Sortie_Setup\Setup_Suite_TICE_v<version>.exe Setup_exe\Sortie_Setup\Suite_TICE_moteur_v<version>.exe` ;
-  - puis `py -3 installateur\compiler.py Setup_exe\Sortie_Setup\Installer_Suite_TICE.exe`.
+  - puis `py -3 installateur\compiler.py Setup_exe\Sortie_Setup\Suite_TICE_Installer.exe`.
 - [ ] **Step 6: `release.yml`.**
   - Ajouter les mêmes compilations après l'étape Inno et avant la signature.
-  - Publication en deux étapes `softprops/action-gh-release@v2` : d'abord `Setup_Suite_TICE_v…exe` et le zip, puis `Installer_Suite_TICE.exe`. Ainsi, le hors ligne est le premier `.exe` pour les postes en 5.4.
+  - Publication en deux étapes `softprops/action-gh-release@v2` : d'abord `Setup_Suite_TICE_v…exe` et le zip, puis `Suite_TICE_Installer.exe`. Ainsi, le hors ligne est le premier `.exe` pour les postes en 5.4.
 - [ ] **Step 7: Docs.**
-  - `DEPLOIEMENT.md` : tableau des trois fichiers, lien permanent `https://github.com/mpatin27/Suite_TICE/releases/latest/download/Installer_Suite_TICE.exe`, paramètres `/BUREAU=0` et `/SANSRELANCE`, et les scripts existants qui restent valables avec `Setup_Suite_TICE_v….exe`.
+  - `DEPLOIEMENT.md` : tableau des trois fichiers, lien permanent `https://github.com/mpatin27/Suite_TICE/releases/latest/download/Suite_TICE_Installer.exe`, paramètres `/BUREAU=0` et `/SANSRELANCE`, et les scripts existants qui restent valables avec `Setup_Suite_TICE_v….exe`.
   - `README.md` : dossier `installateur/` et compilation.
 - [ ] **Step 8: Commit** « Publication : installateur graphique et net-install ».
 

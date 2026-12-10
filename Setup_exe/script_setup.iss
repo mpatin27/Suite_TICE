@@ -122,7 +122,7 @@ begin
 end;
 
 // Déploiement par script (GPO, WAPT) : Setup.exe /VERYSILENT /DOSSIER="\\serveur\partage" /PORTAIL="https://..."
-// écrit config_lobby.json avec ces valeurs et désactive l'assistant de premier lancement.
+// écrit ces valeurs (et seulement elles) dans config_lobby.json et désactive l'assistant de premier lancement.
 function EchapperJson(Texte: String): String;
 begin
   Result := Texte;
@@ -144,11 +144,13 @@ begin
   Portail := ExpandConstant('{param:PORTAIL|}');
   if (Dossier = '') and (Portail = '') then
     exit;
-  SetArrayLength(Lignes, 5);
+  // Seules les valeurs fournies : l'application les fusionne dans config_lobby.json à son démarrage
+  SetArrayLength(Lignes, 1);
   Lignes[0] := '{';
-  Lignes[1] := '  "dossier_donnees": "' + EchapperJson(Dossier) + '",';
-  Lignes[2] := '  "url_portail": "' + EchapperJson(Portail) + '",';
-  Lignes[3] := '  "assistant_fait": true';
-  Lignes[4] := '}';
-  SaveStringsToUTF8File(ExpandConstant('{app}\config_lobby.json'), Lignes, False);
+  if Dossier <> '' then
+    Lignes[0] := Lignes[0] + '"dossier_donnees": "' + EchapperJson(Dossier) + '", ';
+  if Portail <> '' then
+    Lignes[0] := Lignes[0] + '"url_portail": "' + EchapperJson(Portail) + '", ';
+  Lignes[0] := Lignes[0] + '"assistant_fait": true}';
+  SaveStringsToUTF8File(ExpandConstant('{app}\config_deploiement.json'), Lignes, False);
 end;

@@ -59,6 +59,7 @@ def fichier_config():
 
 
 def charger_config():
+    appliquer_config_deploiement()
     try:
         with open(fichier_config(), "r", encoding="utf-8-sig") as f:
             cfg = json.load(f)
@@ -67,6 +68,29 @@ def charger_config():
     except (OSError, ValueError):
         pass
     return {}
+
+
+def appliquer_config_deploiement():
+    """Réglages laissés par l'installateur (/DOSSIER, /PORTAIL, options de la fenêtre d'installation) :
+    seules les valeurs fournies remplacent celles de config_lobby.json, les autres réglages sont conservés."""
+    chemin = os.path.join(get_install_dir(), "config_deploiement.json")
+    if not os.path.exists(chemin):
+        return
+    try:
+        with open(chemin, "r", encoding="utf-8-sig") as f:
+            fournis = json.load(f)
+        cfg = {}
+        try:
+            with open(fichier_config(), "r", encoding="utf-8-sig") as f:
+                cfg = json.load(f)
+        except (OSError, ValueError):
+            pass
+        if isinstance(fournis, dict) and isinstance(cfg, dict):
+            cfg.update(fournis)
+            sauvegarder_config(cfg)
+        os.remove(chemin)
+    except (OSError, ValueError):
+        pass
 
 
 def sauvegarder_config(config):

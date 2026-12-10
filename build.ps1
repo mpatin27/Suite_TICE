@@ -52,7 +52,7 @@ if ($LASTEXITCODE -ne 0) { throw "Échec de la génération du moteur d'installa
 $sortie = Join-Path $racine 'Setup_exe\Sortie_Setup'
 py -3 (Join-Path $racine 'installateur\compiler.py') (Join-Path $sortie "Setup_Suite_TICE_v$version.exe") (Join-Path $sortie "Suite_TICE_moteur_v$version.exe")
 if ($LASTEXITCODE -ne 0) { throw "Échec de l'installateur hors ligne" }
-py -3 (Join-Path $racine 'installateur\compiler.py') (Join-Path $sortie 'Installer_Suite_TICE.exe')
+py -3 (Join-Path $racine 'installateur\compiler.py') (Join-Path $sortie 'Suite_TICE_Installer.exe')
 if ($LASTEXITCODE -ne 0) { throw "Échec du net-install" }
 Write-Host "Installateurs générés dans Setup_exe\Sortie_Setup" -ForegroundColor Green
 

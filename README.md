@@ -88,7 +88,7 @@ Installation silencieuse sur plusieurs postes, version portable, préversions et
 .\build.ps1
 ```
 
-Compile `Suite_TICE.spec` dans `Setup_exe\dist\Suite_TICE\`, puis génère dans `Setup_exe\Sortie_Setup\` le moteur Inno (`Suite_TICE_moteur_v<version>.exe`, Inno Setup 6 ou plus récent) et les deux installateurs graphiques : `Setup_Suite_TICE_v<version>.exe` (hors ligne, moteur embarqué) et `Installer_Suite_TICE.exe` (net-install). Ces derniers sont compilés par `installateur\compiler.py` avec le `csc.exe` du .NET Framework présent dans Windows. `.\build.ps1 -SansSetup` ne compile que l'application.
+Compile `Suite_TICE.spec` dans `Setup_exe\dist\Suite_TICE\`, puis génère dans `Setup_exe\Sortie_Setup\` le moteur Inno (`Suite_TICE_moteur_v<version>.exe`, Inno Setup 6 ou plus récent) et les deux installateurs graphiques : `Setup_Suite_TICE_v<version>.exe` (hors ligne, moteur embarqué) et `Suite_TICE_Installer.exe` (net-install). Ces derniers sont compilés par `installateur\compiler.py` avec le `csc.exe` du .NET Framework présent dans Windows. `.\build.ps1 -SansSetup` ne compile que l'application.
 
 L'installateur met à jour une installation v4 sur place : il supprime les six anciens exécutables et conserve les données ainsi que `config_lobby.json`.
 
