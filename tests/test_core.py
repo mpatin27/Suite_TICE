@@ -13,7 +13,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from suite import core  # noqa: E402
-from suite.mises_a_jour import plus_recente, version_tuple  # noqa: E402
+from suite.mises_a_jour import choisir_installateur, plus_recente, version_tuple  # noqa: E402
 
 COMPTES = [
     {"nom": "DUPONT Jean", "type": "Élève", "classe": "1G1", "login": "jdupont", "mdp": "Abc<&>12", "archive": "20250901_a.pdf"},
@@ -280,3 +280,12 @@ def test_installateur_sans_droits_admin():
     with open(os.path.join(os.path.dirname(__file__), "..", "suite", "main.py"), encoding="utf-8") as f:
         source = f.read()
     assert re.search(r"if not core\.est_compile\(\):\s+try:\s+ctypes\.windll\.shell32\.SetCurrentProcessExplicit", source)
+
+
+def test_choix_de_l_installateur():
+    net = {"name": "Installer_Suite_TICE.exe"}
+    hors_ligne = {"name": "Setup_Suite_TICE_v5.5.exe"}
+    zip_ = {"name": "Suite_TICE_v5.5_portable.zip"}
+    assert choisir_installateur([net, hors_ligne, zip_]) is hors_ligne     # jamais le net-install
+    assert choisir_installateur([{"name": "Setup_Suite_TICE_v5.4.exe"}])["name"] == "Setup_Suite_TICE_v5.4.exe"
+    assert choisir_installateur([zip_]) is None

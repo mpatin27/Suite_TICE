@@ -67,7 +67,7 @@ class VerificationMaj(QThread):
         if not plus_recente(tag):
             self.aucune.emit(f"Version {core.VERSION} à jour")
             return
-        actif = next((a for a in rel.get("assets", []) if a.get("name", "").lower().endswith(".exe")), None)
+        actif = choisir_installateur(rel.get("assets", []))
         if not actif:
             self.aucune.emit(f"La version {tag} n'a pas d'installateur joint")
             return
@@ -77,6 +77,13 @@ class VerificationMaj(QThread):
             "url": actif["browser_download_url"], "nom": actif["name"], "taille": actif.get("size", 0),
             "sha256": (actif.get("digest") or "").replace("sha256:", "").lower(),
         })
+
+
+def choisir_installateur(assets):
+    """Installateur hors ligne (Setup_Suite_TICE_v<version>.exe), jamais le net-install ;
+    sinon le premier .exe (anciennes versions publiées)."""
+    exe = [a for a in assets if a.get("name", "").lower().endswith(".exe")]
+    return next((a for a in exe if a["name"].lower().startswith("setup_suite_tice_v")), exe[0] if exe else None)
 
 
 class TelechargementMaj(QThread):

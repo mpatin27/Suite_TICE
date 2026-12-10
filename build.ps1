@@ -44,7 +44,15 @@ if (-not $iscc) {
     return
 }
 Write-Host "Inno Setup : $iscc" -ForegroundColor Cyan
-& $iscc (Join-Path $racine 'Setup_exe\script_setup.iss')
-if ($LASTEXITCODE -ne 0) { throw "Échec de la génération de l'installateur" }
-Write-Host "Installateur généré dans Setup_exe\Sortie_Setup" -ForegroundColor Green
+$version = (Select-String -Path (Join-Path $racine 'suite\core.py') -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
+& $iscc "/DAppVersion=$version" (Join-Path $racine 'Setup_exe\script_setup.iss')
+if ($LASTEXITCODE -ne 0) { throw "Échec de la génération du moteur d'installation" }
+
+# Installateur graphique (installateur/) : hors ligne (moteur embarqué) et net-install
+$sortie = Join-Path $racine 'Setup_exe\Sortie_Setup'
+py -3 (Join-Path $racine 'installateur\compiler.py') (Join-Path $sortie "Setup_Suite_TICE_v$version.exe") (Join-Path $sortie "Suite_TICE_moteur_v$version.exe")
+if ($LASTEXITCODE -ne 0) { throw "Échec de l'installateur hors ligne" }
+py -3 (Join-Path $racine 'installateur\compiler.py') (Join-Path $sortie 'Installer_Suite_TICE.exe')
+if ($LASTEXITCODE -ne 0) { throw "Échec du net-install" }
+Write-Host "Installateurs générés dans Setup_exe\Sortie_Setup" -ForegroundColor Green
 

@@ -1,14 +1,17 @@
 # Déployer la Suite TICE
 
-Trois façons d'installer, selon le poste.
+Trois fichiers sont joints à chaque version dans les Releases du dépôt GitHub.
 
-| Cas | Fichier | Mises à jour |
-|---|---|---|
-| Poste du service informatique | `Setup_Suite_TICE_v<version>.exe` | Automatiques, proposées au démarrage |
-| Plusieurs postes, sans passer sur chacun | Le même installateur, en mode silencieux par script | Automatiques |
-| Clé USB, poste sans droits d'installation | `Suite_TICE_v<version>_portable.zip` | Manuelles, depuis la page GitHub |
+| Fichier | Taille | Usage | Mises à jour |
+|---|---|---|---|
+| `Installer_Suite_TICE.exe` (net-install) | ~200 Ko | Installe toujours la dernière version, téléchargée sur GitHub | Automatiques |
+| `Setup_Suite_TICE_v<version>.exe` (hors ligne) | ~100 Mo | Poste sans Internet, ou déploiement par script | Automatiques |
+| `Suite_TICE_v<version>_portable.zip` | ~140 Mo | Clé USB, poste sans droits d'installation | Manuelles, depuis la page GitHub |
 
-Les deux fichiers sont joints à chaque version dans les Releases du dépôt GitHub.
+Le net-install garde le même nom d'une version à l'autre. Lien permanent vers la dernière version :
+`https://github.com/mpatin27/Suite_TICE/releases/latest/download/Installer_Suite_TICE.exe`
+
+Les deux installateurs ouvrent la même fenêtre aux couleurs du service (« Installer », barre de progression, « Ouvrir la Suite TICE »). Ils ne demandent jamais de droits administrateur. « Options d'installation » permet de choisir le dossier des données partagé, l'adresse du portail et le raccourci sur le Bureau. Le net-install passe par le proxy de Windows, avec la même identification que le navigateur.
 
 ## Installation silencieuse (GPO, WAPT, script de connexion)
 
@@ -27,6 +30,9 @@ Depuis la 5.4, l'installateur ne demande jamais de droits administrateur (aucune
 | `/CURRENTUSER` | Facultatif depuis la 5.4 : l'installation se fait toujours sans élévation |
 | `/DOSSIER="..."` | Dossier des données partagé, écrit dans `config_lobby.json` |
 | `/PORTAIL="..."` | Adresse du portail des interventions |
+| `/BUREAU=0` | Pas de raccourci sur le Bureau |
+
+Lancé avec `/SILENT` ou `/VERYSILENT`, l'installateur n'affiche aucune fenêtre et transmet ses paramètres tels quels au moteur d'installation (Inno Setup). Les scripts existants restent donc valables. Le net-install accepte les mêmes paramètres ; en cas d'erreur réseau, il la note dans `%TEMP%\SuiteTICE_installateur.log`.
 
 Avec `/DOSSIER` ou `/PORTAIL`, l'installateur réécrit `config_lobby.json` avec ces valeurs et désactive l'assistant de premier lancement. Le thème et les autres réglages de ce fichier repartent alors des valeurs par défaut. Sans ces paramètres, une configuration existante est conservée.
 
