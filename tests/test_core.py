@@ -366,3 +366,20 @@ def test_sortie_et_entree_d_exemplaires(tmp_path, monkeypatch):
     core.enregistrer_inventaire([{"id": "2", "materiel": "Souris", "quantite": 1, "note": "", "code": "SOU", "retires": [3]}])
     assert core.ajouter_exemplaires("2", 2, "") == ["SOU-02", "SOU-04"]
     assert core.exemplaires(core.inventaire()[0]) == ["SOU-01", "SOU-02", "SOU-04"]
+
+
+def test_demarrage_avec_config_deploiement(tmp_path):
+    """Premier démarrage d'une installation avec /DOSSIER ou /PORTAIL : la fusion se fait au chargement du module."""
+    import subprocess
+    (tmp_path / "config_deploiement.json").write_text(json.dumps({"url_portail": "https://p.fr"}), encoding="utf-8")
+    script = (
+        "import sys, os\n"
+        f"sys.path.insert(0, {os.getcwd()!r})\n"
+        "sys.frozen = True\n"
+        f"sys.executable = {str(tmp_path / 'Suite_TICE.exe')!r}\n"
+        "from suite import core\n"
+        "print(core.charger_config().get('url_portail'))\n")
+    r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[-800:]
+    assert r.stdout.strip().endswith("https://p.fr")
+    assert not (tmp_path / "config_deploiement.json").exists()

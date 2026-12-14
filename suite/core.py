@@ -149,7 +149,7 @@ class Chemins:
         self.tampon = os.path.join(racine, "tampon_service.png")         # apposé par-dessus la signature
 
 
-P = Chemins()
+P = None          # créé en fin de module, quand toutes les fonctions (dont ecrire_atomique) sont définies
 
 DUREE_SESSION_HEURES = 8
 LONGUEUR_MIN_PIN = 6
@@ -1137,3 +1137,7 @@ def nouveau_ticket(lieu, demandeur, probleme, notes=""):
     return {"id": datetime.now().strftime("%Y%m%d%H%M%S%f"), "date": datetime.now().strftime("%d/%m/%Y %H:%M"),
             "lieu": lieu, "demandeur": demandeur, "probleme": probleme, "statut": STATUTS_TICKET[0],
             "notes": notes, "resolu": ""}
+
+
+# Chemins des données : en dernier, car le premier chargement peut enregistrer des réglages (installateur)
+P = Chemins()
