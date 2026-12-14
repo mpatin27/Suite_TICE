@@ -274,6 +274,65 @@ def _proprietaire(fichier):
         return "un autre poste"
 
 
+# ---- Surveillance des fichiers partagés : voir ce qu'un autre poste vient d'enregistrer ----
+
+FICHIERS_SURVEILLES = {
+    "base": ("db",),
+    "prets": ("prets", "inventaire", "mouvements"),
+    "interventions": ("tickets",),
+    "historique": ("hist_interventions", "hist_imports"),
+    "documents": ("signature", "tampon"),
+}
+_ecrits_ici = {}          # chemin -> état laissé par la dernière écriture de ce poste
+
+
+def _cle_fichier(chemin):
+    return os.path.normcase(os.path.abspath(chemin))
+
+
+def _etat_fichier(chemin):
+    try:
+        st = os.stat(chemin)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _noter_ecriture(chemin):
+    _ecrits_ici[_cle_fichier(chemin)] = _etat_fichier(chemin)
+
+
+def supprimer_fichier(chemin):
+    """Supprime un fichier partagé en notant que la suppression vient de ce poste."""
+    try:
+        os.remove(chemin)
+    finally:
+        _noter_ecriture(chemin)
+
+
+def etat_fichiers():
+    """{chemin: (groupe, état)} des fichiers partagés : seule la date et la taille sont lues."""
+    res = {}
+    for groupe, attributs in FICHIERS_SURVEILLES.items():
+        for attr in attributs:
+            chemin = getattr(P, attr)
+            res[_cle_fichier(chemin)] = (groupe, _etat_fichier(chemin))
+    return res
+
+
+def changements(avant, apres):
+    """(groupes modifiés, au moins un par un autre poste). Rien si les chemins ont changé (autre dossier)."""
+    if set(avant) != set(apres):
+        return set(), False
+    groupes, externe = set(), False
+    for chemin, (groupe, etat) in apres.items():
+        if avant[chemin][1] != etat:
+            groupes.add(groupe)
+            if _ecrits_ici.get(chemin, "?") != etat:
+                externe = True
+    return groupes, externe
+
+
 def ecrire_atomique(chemin, donnees: bytes):
     """Écrit dans un fichier temporaire puis remplace : jamais de fichier à moitié écrit."""
     dossier = os.path.dirname(os.path.abspath(chemin))
@@ -288,6 +347,7 @@ def ecrire_atomique(chemin, donnees: bytes):
         for essai in range(20):
             try:
                 os.replace(tmp, chemin)
+                _noter_ecriture(chemin)
                 break
             except PermissionError:
                 if essai == 19:
@@ -347,6 +407,7 @@ def ajouter_ligne_csv(chemin, entete, ligne):
             if nouveau:
                 w.writerow(entete)
             w.writerow(ligne)
+        _noter_ecriture(chemin)
 
 
 def ecrire_csv(chemin, entete, lignes):

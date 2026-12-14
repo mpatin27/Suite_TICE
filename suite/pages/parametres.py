@@ -285,7 +285,7 @@ class PageParametres(QWidget):
     def _retirer_image(self, genre):
         nom = self.IMAGES[genre][0]
         try:
-            os.remove(self._widgets(genre)[0])
+            core.supprimer_fichier(self._widgets(genre)[0])
         except FileNotFoundError:
             pass
         except OSError as e:

@@ -4,6 +4,7 @@ import sys
 import time
 import ctypes
 import ctypes.wintypes
+import threading
 import webbrowser
 from datetime import datetime
 
@@ -12,10 +13,10 @@ if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     __package__ = "suite"
 
-from PyQt5.QtCore import Qt, QTimer, QSize, QCoreApplication
+from PyQt5.QtCore import Qt, QTimer, QSize, QCoreApplication, QObject, QEvent, pyqtSignal
 from PyQt5.QtGui import QIcon, QFont, QKeySequence
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame, QHBoxLayout, QVBoxLayout, QLabel,
-                             QStackedWidget, QButtonGroup, QShortcut)
+                             QStackedWidget, QButtonGroup, QShortcut, QAbstractScrollArea)
 
 # QtWebEngine (attestations) doit être chargé avant la création de QApplication
 QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
@@ -30,6 +31,49 @@ from suite.reglages import reglages  # noqa: E402
 
 WM_WTSSESSION_CHANGE = 0x02B1
 WTS_SESSION_LOCK = 0x7
+
+
+class SurveillanceDonnees(QObject):
+    """Regarde toutes les 5 secondes, et au retour sur la fenêtre, si un fichier partagé a changé.
+    Seules la date et la taille sont lues, hors de l'interface : un partage réseau lent ne la fige jamais."""
+    change = pyqtSignal(object, bool)          # groupes modifiés, au moins un par un autre poste
+    INTERVALLE = 5
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._etat = None
+        self._verrou = threading.Lock()
+        self._reveil = threading.Event()
+        self._arret = threading.Event()
+
+    def demarrer(self):
+        threading.Thread(target=self._boucle, name="surveillance-donnees", daemon=True).start()
+
+    def arreter(self):
+        self._arret.set()
+        self._reveil.set()
+
+    def maintenant(self):
+        self._reveil.set()
+
+    def _boucle(self):
+        while not self._arret.is_set():
+            self.verifier()
+            self._reveil.wait(self.INTERVALLE)
+            self._reveil.clear()
+
+    def verifier(self):
+        with self._verrou:
+            try:
+                apres = core.etat_fichiers()
+            except Exception:
+                return
+            avant, self._etat = self._etat, apres
+        if avant is None:
+            return
+        groupes, externe = core.changements(avant, apres)
+        if groupes:
+            self.change.emit(groupes, externe)
 
 
 class PageProtegee(QStackedWidget):
@@ -142,6 +186,13 @@ class FenetrePrincipale(QMainWindow):
         self.service.etat_change.connect(self._maj_session)
         self.service.essayer_session()
         self._maj_session(self.service.est_deverrouillee())
+
+        self._a_actualiser, self._externe = set(), False
+        self._minuteur_changements = QTimer(self)
+        self._minuteur_changements.setSingleShot(True)
+        self._minuteur_changements.timeout.connect(self._appliquer_changements)
+        self.surveillance = SurveillanceDonnees(self)
+        self.surveillance.change.connect(self._donnees_changees)
 
         self.minuteur = QTimer(self)
         self.minuteur.timeout.connect(self._verifier_expiration)
@@ -415,7 +466,59 @@ class FenetrePrincipale(QMainWindow):
         else:
             self.aller("acl")
 
+    # ---- données enregistrées depuis un autre poste ----
+    PAGES_CONCERNEES = {
+        "accueil": {"base", "prets", "interventions", "historique"},
+        "acl": {"base"},
+        "fiche": {"base", "historique"},
+        "attestations": {"base", "historique"},
+        "prets": {"base", "prets"},
+        "statistiques": {"prets", "interventions", "historique"},
+        "interventions": {"base", "interventions"},
+    }
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self.surveillance.maintenant()          # retour sur la fenêtre : vérification immédiate
+
+    def _donnees_changees(self, groupes, externe):
+        self._a_actualiser |= set(groupes)
+        self._externe = self._externe or externe
+        self._appliquer_changements()
+
+    def _appliquer_changements(self):
+        if not self._a_actualiser:
+            return
+        if QApplication.activeModalWidget() is not None:      # une fenêtre est ouverte : on attend sa fermeture
+            self._minuteur_changements.start(1000)
+            return
+        groupes, externe = self._a_actualiser, self._externe
+        self._a_actualiser, self._externe = set(), False
+        if "base" in groupes and self.service.est_deverrouillee():
+            try:
+                self.service.recharger()
+            except Exception:                                   # base en cours de copie : nouvel essai
+                self._a_actualiser.add("base")
+                self._minuteur_changements.start(3000)
+        cle = next((k for k, p in self.pages.items() if p is self.pile.currentWidget()), "")
+        if cle == "parametres" and "documents" in groupes:
+            self.p_parametres._actualiser_signature()
+        elif groupes & self.PAGES_CONCERNEES.get(cle, set()):
+            page = self.pages[cle]
+            if isinstance(page, PageProtegee):
+                page = page.page if self.service.est_deverrouillee() else None
+            if page is not None:
+                tables = page.findChildren(QAbstractScrollArea)
+                positions = [t.verticalScrollBar().value() for t in tables]
+                page.actualiser()
+                for t, v in zip(tables, positions):
+                    t.verticalScrollBar().setValue(v)
+        if externe:
+            toast(self, "Données mises à jour depuis un autre poste", "info")
+
     def closeEvent(self, event):
+        self.surveillance.arreter()
         self.reglages.setValue("fenetre/geometrie", self.saveGeometry())
         if self._notif_session:
             try:
@@ -471,6 +574,7 @@ def main():
     fen = FenetrePrincipale()
     lecteur.code.connect(fen.code_scanne)
     fen.show()
+    fen.surveillance.demarrer()
     from suite.assistant import lancer_si_besoin
     QTimer.singleShot(300, lambda: lancer_si_besoin(fen))
     sys.exit(app.exec_())

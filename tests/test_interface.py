@@ -391,6 +391,59 @@ def test_choix_des_cases_d_etiquettes(monkeypatch):
     assert reglages().value("etiquettes/occupees") == "0,1,2,3,4,5,6"      # 3 étiquettes posées après les 4 cases utilisées
 
 
+def test_actualisation_quand_un_autre_poste_enregistre(monkeypatch):
+    from suite import main as module_main
+    fen = E["fen"]
+    fen.aller("prets")
+    pp = fen.p_prets
+    pp.onglets.selectionner(0)
+    pp.emprunteur.setText("Saisie en cours")             # ce qu'on tape ne doit pas être effacé
+    sauvegarde = open(core.P.prets, "rb").read() if os.path.exists(core.P.prets) else None
+    core.ajouter_pret("BERNARD Zoé", "Souris", "")      # le fichier des prêts existe, avec son en-tête
+    pp.actualiser()
+    fen.surveillance.verifier()                           # référence
+    QApplication.processEvents()
+    textes = []
+    monkeypatch.setattr(module_main, "toast", lambda _w, texte, *_a: textes.append(texte))
+    # Un autre poste enregistre un prêt : la Suite TICE de ce poste ne l'a pas écrit
+    ligne = ["999", "14/12/2026", "MARTIN Paul", "Vidéoprojecteur", "En cours", "", "", "", "", ""]
+    with open(core.P.prets, "a", encoding="utf-8", newline="") as f:
+        f.write(";".join(ligne[:len(core.ENTETE_PRETS)]) + "\r\n")
+    fen.surveillance.verifier()
+    QApplication.processEvents()
+    noms = [pp.t_cours.item(r, 1).text() for r in range(pp.t_cours.rowCount())]
+    assert "MARTIN Paul" in noms
+    assert pp.emprunteur.text() == "Saisie en cours"
+    assert textes and "autre poste" in textes[-1]
+    # Un enregistrement fait ici ne déclenche pas le message
+    textes.clear()
+    core.ajouter_pret("DURAND Léa", "Clé USB", "")
+    fen.surveillance.verifier()
+    QApplication.processEvents()
+    assert not textes
+    # La base des comptes modifiée ailleurs est relue (page ACL affichée)
+    if fen.service.est_deverrouillee():
+        relues = []
+        monkeypatch.setattr(fen.service, "recharger", lambda: relues.append(1))
+        fen.aller("acl")
+        donnees = open(core.P.db, "rb").read()
+        os.utime(core.P.db, None)
+        with open(core.P.db, "wb") as f:
+            f.write(donnees)
+        os.utime(core.P.db, (1, 1))
+        fen.surveillance.verifier()
+        QApplication.processEvents()
+        assert relues
+        fen.aller("prets")
+    pp.emprunteur.clear()
+    if sauvegarde is None:
+        os.remove(core.P.prets)
+    else:
+        core.ecrire_atomique(core.P.prets, sauvegarde)
+    fen.surveillance.verifier()
+    QApplication.processEvents()
+
+
 def test_sortie_et_entree_depuis_l_inventaire(monkeypatch):
     from suite.pages import prets as page_prets
     core.enregistrer_inventaire([{"id": "1", "materiel": "Câble HDMI", "quantite": 4, "note": "", "code": "CH"}])

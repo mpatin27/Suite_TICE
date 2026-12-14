@@ -383,3 +383,28 @@ def test_demarrage_avec_config_deploiement(tmp_path):
     assert r.returncode == 0, r.stderr[-800:]
     assert r.stdout.strip().endswith("https://p.fr")
     assert not (tmp_path / "config_deploiement.json").exists()
+
+
+def test_surveillance_des_fichiers_partages(tmp_path, monkeypatch):
+    for attr in ("prets", "inventaire", "mouvements", "tickets", "db", "hist_interventions", "hist_imports",
+                 "signature", "tampon"):
+        monkeypatch.setattr(core.P, attr, str(tmp_path / f"{attr}.dat"))
+    avant = core.etat_fichiers()
+    # Écriture faite par ce poste : changement repéré, mais pas « externe »
+    core.ajouter_pret("DUPONT Jean", "Clé USB", "")
+    apres = core.etat_fichiers()
+    assert core.changements(avant, apres) == ({"prets"}, False)
+    # Écriture d'un autre poste (sans passer par la Suite TICE de ce poste)
+    with open(core.P.tickets, "w", encoding="utf-8") as f:
+        f.write("ID;Date\n1;01/01/2026\n")
+    plus_tard = core.etat_fichiers()
+    assert core.changements(apres, plus_tard) == ({"interventions"}, True)
+    assert core.changements(plus_tard, core.etat_fichiers()) == (set(), False)
+    # Suppression par ce poste (signature retirée dans Paramètres)
+    core.ecrire_atomique(core.P.signature, b"png")
+    a = core.etat_fichiers()
+    core.supprimer_fichier(core.P.signature)
+    assert core.changements(a, core.etat_fichiers()) == ({"documents"}, False)
+    # Changement de dossier des données : nouvelle référence, rien à signaler
+    monkeypatch.setattr(core.P, "prets", str(tmp_path / "autre.dat"))
+    assert core.changements(plus_tard, core.etat_fichiers()) == (set(), False)
