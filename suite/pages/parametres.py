@@ -82,32 +82,15 @@ class PageParametres(QWidget):
         c.corps.addLayout(h)
         colonne.addWidget(c)
 
-        # Signature
-        c = Carte("Signature des documents", "Apposée automatiquement sur les attestations et les bons de prêt",
+        # Signature et tampon
+        c = Carte("Signature et tampon", "Apposés automatiquement sur les attestations et les bons de prêt",
                   "attestation", T.MODULES["attestations"]["couleur"])
-        h = QHBoxLayout()
-        self.apercu_sig = QLabel()
-        self.apercu_sig.setFixedSize(220, 84)
-        self.apercu_sig.setAlignment(Qt.AlignCenter)
-        self.apercu_sig.setStyleSheet("background: #ffffff; border: 1px solid %s; border-radius: 8px; color: #8d99a6;" % T.BORDURE)
-        h.addWidget(self.apercu_sig)
-        v = QVBoxLayout()
-        self.lbl_sig = QLabel()
-        self.lbl_sig.setWordWrap(True)
-        self.lbl_sig.setObjectName("Discret")
-        v.addWidget(self.lbl_sig)
-        hb = QHBoxLayout()
-        b = bouton("Choisir une image", "dossier", "secondaire",
-                   tooltip="Scan ou photo de la signature (ou du tampon) sur fond blanc : le fond est retiré automatiquement")
-        b.clicked.connect(self.choisir_signature)
-        self.b_retirer_sig = bouton("Retirer", "corbeille", "fantome")
-        self.b_retirer_sig.clicked.connect(self.retirer_signature)
-        hb.addWidget(b)
-        hb.addWidget(self.b_retirer_sig)
-        hb.addStretch()
-        v.addLayout(hb)
-        h.addLayout(v, 1)
-        c.corps.addLayout(h)
+        self.apercu_sig, self.lbl_sig, self.b_retirer_sig = self._ligne_image(
+            c, "Signature", "Scan ou photo de la signature sur fond blanc : le fond est retiré automatiquement",
+            self.choisir_signature, self.retirer_signature)
+        self.apercu_tampon, self.lbl_tampon, self.b_retirer_tampon = self._ligne_image(
+            c, "Tampon", "Scan ou image du tampon sur fond blanc : il est apposé par-dessus la signature, légèrement incliné",
+            self.choisir_tampon, self.retirer_tampon)
         colonne.addWidget(c)
 
         # Portail
@@ -206,6 +189,34 @@ class PageParametres(QWidget):
         lay.addStretch()
         self.service.etat_change.connect(lambda _o: self.actualiser())
 
+    def _ligne_image(self, carte, titre, aide, choisir, retirer):
+        h = QHBoxLayout()
+        apercu = QLabel()
+        apercu.setFixedSize(220, 84)
+        apercu.setAlignment(Qt.AlignCenter)
+        apercu.setStyleSheet("background: #ffffff; border: 1px solid %s; border-radius: 8px; color: #8d99a6;" % T.BORDURE)
+        h.addWidget(apercu)
+        v = QVBoxLayout()
+        nom = QLabel(titre)
+        nom.setStyleSheet("font-weight: 600;")
+        v.addWidget(nom)
+        lbl = QLabel()
+        lbl.setWordWrap(True)
+        lbl.setObjectName("Discret")
+        v.addWidget(lbl)
+        hb = QHBoxLayout()
+        b = bouton("Choisir une image", "dossier", "secondaire", tooltip=aide)
+        b.clicked.connect(choisir)
+        b_retirer = bouton("Retirer", "corbeille", "fantome")
+        b_retirer.clicked.connect(retirer)
+        hb.addWidget(b)
+        hb.addWidget(b_retirer)
+        hb.addStretch()
+        v.addLayout(hb)
+        h.addLayout(v, 1)
+        carte.corps.addLayout(h)
+        return apercu, lbl, b_retirer
+
     def actualiser(self):
         self.lbl_dossier.setText(core.P.racine)
         self._actualiser_signature()
@@ -224,22 +235,34 @@ class PageParametres(QWidget):
         self.b_pin.setEnabled(ouverte)
         self.b_verrou.setEnabled(ouverte)
 
+    IMAGES = {
+        "signature": ("Signature", "Sans signature, la place reste libre pour signer à la main."),
+        "tampon": ("Tampon", "Sans tampon, seule la signature est apposée."),
+    }
+
+    def _widgets(self, genre):
+        if genre == "signature":
+            return core.P.signature, pdf.signature_service, self.apercu_sig, self.lbl_sig, self.b_retirer_sig
+        return core.P.tampon, pdf.tampon_service, self.apercu_tampon, self.lbl_tampon, self.b_retirer_tampon
+
     def _actualiser_signature(self):
         from PyQt5.QtGui import QPixmap
-        img = pdf.signature_service()
-        if img is None:
-            self.apercu_sig.setPixmap(QPixmap())
-            self.apercu_sig.setText("Aucune image")
-            self.lbl_sig.setText("Sans image, les documents portent la mention « Service Informatique » et la date, "
-                                 "et la place reste libre pour signer à la main.")
-        else:
-            self.apercu_sig.setPixmap(QPixmap.fromImage(img).scaled(200, 70, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-            self.lbl_sig.setText("Enregistrée dans le dossier des données : tous les postes qui le partagent "
-                                 "l'apposent sur leurs documents.")
-        self.b_retirer_sig.setVisible(img is not None)
+        for genre, (_nom, sans) in self.IMAGES.items():
+            _chemin, lire, apercu, lbl, b_retirer = self._widgets(genre)
+            img = lire()
+            if img is None:
+                apercu.setPixmap(QPixmap())
+                apercu.setText("Aucune image")
+                lbl.setText(sans)
+            else:
+                apercu.setPixmap(QPixmap.fromImage(img).scaled(200, 70, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                lbl.setText("Enregistrée dans le dossier des données : tous les postes qui le partagent "
+                            "l'apposent sur leurs documents.")
+            b_retirer.setVisible(img is not None)
 
-    def choisir_signature(self):
-        source, _f = QFileDialog.getOpenFileName(self, "Image de la signature", os.path.expanduser("~"),
+    def _choisir_image(self, genre):
+        nom = self.IMAGES[genre][0]
+        source, _f = QFileDialog.getOpenFileName(self, f"Image : {nom.lower()}", os.path.expanduser("~"),
                                                  "Images (*.png *.jpg *.jpeg *.bmp)")
         if not source:
             return
@@ -252,23 +275,36 @@ class PageParametres(QWidget):
             erreur(self, "Image inutilisable", "Cette image est illisible ou ne contient aucun trait sur fond clair.")
             return
         try:
-            core.ecrire_atomique(core.P.signature, donnees)
+            core.ecrire_atomique(self._widgets(genre)[0], donnees)
         except OSError as e:
             erreur(self, "Enregistrement impossible", str(e))
             return
         self._actualiser_signature()
-        toast(self, "Signature enregistrée")
+        toast(self, f"{nom} enregistré{'e' if genre == 'signature' else ''}")
 
-    def retirer_signature(self):
+    def _retirer_image(self, genre):
+        nom = self.IMAGES[genre][0]
         try:
-            os.remove(core.P.signature)
+            os.remove(self._widgets(genre)[0])
         except FileNotFoundError:
             pass
         except OSError as e:
             erreur(self, "Suppression impossible", str(e))
             return
         self._actualiser_signature()
-        toast(self, "Signature retirée")
+        toast(self, f"{nom} retiré{'e' if genre == 'signature' else ''}")
+
+    def choisir_signature(self):
+        self._choisir_image("signature")
+
+    def retirer_signature(self):
+        self._retirer_image("signature")
+
+    def choisir_tampon(self):
+        self._choisir_image("tampon")
+
+    def retirer_tampon(self):
+        self._retirer_image("tampon")
 
     def copier_diagnostic(self):
         from .. import erreurs

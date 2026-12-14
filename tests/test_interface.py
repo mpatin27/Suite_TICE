@@ -191,8 +191,24 @@ def test_signature_du_service_sur_les_documents():
         chemin = os.path.join(E["tmp"], "bon_signe.pdf")
         pdf.bon_de_pret("2", "01/01/2026", "DUPONT Jean", "PC portable", "", chemin, "08/01/2026")
         assert os.path.getsize(chemin) > 1000
-    finally:
+        # Tampon distinct de la signature : les deux sont apposés (tampon par-dessus), ou le tampon seul
+        tampon = QImage(400, 400, QImage.Format_ARGB32)
+        tampon.fill(QColor(0, 0, 0, 0))
+        p = QPainter(tampon)
+        p.setBrush(QColor("#1f4fa3"))
+        p.drawEllipse(20, 20, 360, 360)
+        p.end()
+        tampon.save(core.P.tampon)
+        assert pdf.tampon_service() is not None
+        pdf.bon_de_pret("3", "01/01/2026", "DUPONT Jean", "PC portable", "", chemin, "08/01/2026")
+        assert os.path.getsize(chemin) > 1000
         os.remove(core.P.signature)
+        pdf.bon_de_pret("4", "01/01/2026", "DUPONT Jean", "PC portable", "", chemin, "08/01/2026")
+        assert os.path.getsize(chemin) > 1000
+    finally:
+        for f in (core.P.signature, core.P.tampon):
+            if os.path.exists(f):
+                os.remove(f)
 
 
 @pytest.mark.skipif(os.environ.get("QT_QPA_PLATFORM") == "offscreen",
@@ -335,13 +351,94 @@ def test_intervention_supprimee_ailleurs():
 # Prêts, inventaire, douchette
 # ---------------------------------------------------------------------------
 
-def test_inventaire_etiquettes_et_douchette():
+def test_planche_d_etiquettes_entamee():
+    from suite import pdf
+    # Cases libres de la planche en cours d'abord, dans l'ordre, puis planches neuves
+    assert pdf.positions_etiquettes(5, [10, 3, 4]) == [(0, 3), (0, 4), (0, 10), (1, 0), (1, 1)]
+    assert pdf.positions_etiquettes(3, None) == [(0, 0), (0, 1), (0, 2)]
+    assert pdf.positions_etiquettes(2, []) == [(0, 0), (0, 1)]                     # planche entièrement utilisée
+    assert pdf.positions_etiquettes(30, None)[-1] == (1, 5)
+    # Cases encore libres sur la planche qui reste en main après l'impression
+    assert pdf.cases_occupees_apres({0, 1}, pdf.positions_etiquettes(2, [2, 3, 7])) == {0, 1, 2, 3}
+    assert pdf.cases_occupees_apres({0}, pdf.positions_etiquettes(26, list(range(1, 24)))) == {0, 1, 2}
+    assert pdf.cases_occupees_apres(set(), pdf.positions_etiquettes(24, None)) == set()   # planche finie : neuve
+    assert pdf.cases_occupees_apres(set(range(20)), pdf.positions_etiquettes(4, list(range(20, 24)))) == set()
+
+
+def test_choix_des_cases_d_etiquettes(monkeypatch):
+    from suite.pages import prets as page_prets
+    from suite.reglages import reglages
+    reglages().setValue("etiquettes/occupees", "0,1")
+    dlg = page_prets.DialogueEtiquettes(E["fen"], 5)
+    assert dlg.occupees == {0, 1}                       # la planche entamée est retrouvée
+    dlg.cases[2].click()                                # case déjà décollée : exclue
+    assert dlg.libres() == list(range(3, 24))
+    assert "5 sur cette planche" in dlg.resume.text()
+    dlg.planche_neuve()
+    assert dlg.libres() == list(range(24))
+    dlg.close()
+
+    core.enregistrer_inventaire([{"id": "1", "materiel": "Chargeur PC", "quantite": 3, "note": ""}])
+    reglages().setValue("etiquettes/occupees", "0,1,2,3")
+
+    class Accepte(page_prets.DialogueEtiquettes):
+        def exec_(self):
+            return self.Accepted
+    monkeypatch.setattr(page_prets, "DialogueEtiquettes", Accepte)
+    E["ouverts"].clear()
+    E["fen"].p_prets.etiquettes(None)
+    assert E["ouverts"] and os.path.getsize(E["ouverts"][-1]) > 1000
+    assert reglages().value("etiquettes/occupees") == "0,1,2,3,4,5,6"      # 3 étiquettes posées après les 4 cases utilisées
+
+
+def test_sortie_et_entree_depuis_l_inventaire(monkeypatch):
+    from suite.pages import prets as page_prets
+    core.enregistrer_inventaire([{"id": "1", "materiel": "Câble HDMI", "quantite": 4, "note": "", "code": "CH"}])
+    pp = E["fen"].p_prets
+    E["fen"].aller("prets")
+    pp.actualiser()
+    article = core.inventaire()[0]
+    # Sortie de CH-02 avec justificatif, puis annulation par le bandeau
+    dlg = page_prets.DialogueMouvement(pp, article, 0)
+    assert [dlg.exemplaire.itemText(i) for i in range(dlg.exemplaire.count())] == ["CH-01", "CH-02", "CH-03", "CH-04"]
+    dlg.exemplaire.setCurrentIndex(1)
+    dlg.motif.setText("Connecteur cassé")
+    monkeypatch.setattr(page_prets.DialogueMouvement, "exec_", lambda self: (
+        self.exemplaire.setCurrentIndex(1), self.motif.setText("Connecteur cassé"), self.Accepted)[-1])
+    pp.mouvement_article(article, 0)
+    QApplication.processEvents()
+    assert core.exemplaires(core.inventaire()[0]) == ["CH-01", "CH-03", "CH-04"]
+    assert core.mouvements()[0]["motif"] == "Connecteur cassé"
+    # L'étiquette sortie, scannée, dit pourquoi elle n'est plus là
+    textes = []
+    monkeypatch.setattr(page_prets, "toast", lambda _w, texte, *_a: textes.append(texte))
+    pp.scanner("ch-2")
+    assert textes and "sorti de l'inventaire" in textes[-1] and "Connecteur cassé" in textes[-1]
+    assert cliquer_annuler() and core.exemplaires(core.inventaire()[0]) == ["CH-01", "CH-02", "CH-03", "CH-04"]
+    # Entrée de 2 exemplaires, avec leurs seules étiquettes
+    monkeypatch.setattr(page_prets.DialogueMouvement, "exec_", lambda self: (
+        self.segments.selectionner(1), self.nombre.setValue(2), self.imprimer.setChecked(True), self.Accepted)[-1])
+    monkeypatch.setattr(page_prets.DialogueEtiquettes, "exec_", lambda self: self.Accepted)
+    imprimees = []
+    monkeypatch.setattr(page_prets.pdf, "etiquettes", lambda liste, chemin, libres=None: imprimees.append(liste) or chemin)
+    pp.mouvement_article(core.inventaire()[0], 1)
+    assert core.inventaire()[0]["quantite"] == 6
+    assert [c for c, _l in imprimees[-1]] == ["CH-05", "CH-06"]
+    # Historique des mouvements
+    h = page_prets.DialogueMouvements(pp)
+    assert h.table.rowCount() == 3 and h.table.item(0, 1).text() == "Entrée"
+    h.close()
+
+
+def test_inventaire_etiquettes_et_douchette(monkeypatch):
     fen = E["fen"]
     core.enregistrer_inventaire([{"id": "1", "materiel": "Chargeur PC", "quantite": 3, "note": ""}])
     pp = fen.p_prets
     fen.aller("prets")
     QApplication.processEvents()
     E["ouverts"].clear()
+    from suite.pages import prets as page_prets
+    monkeypatch.setattr(page_prets.DialogueEtiquettes, "exec_", lambda self: self.Accepted)
     pp.etiquettes(None)
     assert E["ouverts"] and os.path.getsize(E["ouverts"][-1]) > 1000
     pp.scanner("cpc-02")
@@ -524,3 +621,13 @@ def test_aide_assistant_parametres():
     assert os.path.isfile(core.P.signature) and pp.b_retirer_sig.isVisibleTo(pp)
     pp.retirer_signature()
     assert not os.path.exists(core.P.signature) and not pp.b_retirer_sig.isVisibleTo(pp)
+    # Tampon : emplacement à part, indépendant de la signature
+    parametres.QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: (os.path.join(E["tmp"], "scan.png"), ""))
+    try:
+        pp.choisir_tampon()
+    finally:
+        parametres.QFileDialog.getOpenFileName = ancien
+    assert os.path.isfile(core.P.tampon) and not os.path.exists(core.P.signature)
+    assert pp.b_retirer_tampon.isVisibleTo(pp) and not pp.b_retirer_sig.isVisibleTo(pp)
+    pp.retirer_tampon()
+    assert not os.path.exists(core.P.tampon) and not pp.b_retirer_tampon.isVisibleTo(pp)

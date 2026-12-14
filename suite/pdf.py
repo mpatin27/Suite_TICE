@@ -128,22 +128,139 @@ SERVICE = "Service Informatique"
 ETABLISSEMENT = "Lycée François 1er"
 
 
-def signature_service():
-    """Image de la signature du Service Informatique (Paramètres), ou None si aucune n'est enregistrée."""
+def _image(chemin):
     from PyQt5.QtGui import QImage
-    if not os.path.isfile(core.P.signature):
+    if not os.path.isfile(chemin):
         return None
-    img = QImage(core.P.signature)
+    img = QImage(chemin)
     return None if img.isNull() else img
 
 
-def _signature_data_uri():
+def signature_service():
+    """Image de la signature du Service Informatique (Paramètres), ou None si aucune n'est enregistrée."""
+    return _image(core.P.signature)
+
+
+def tampon_service():
+    """Image du tampon du Service Informatique (Paramètres), ou None si aucun n'est enregistré."""
+    return _image(core.P.tampon)
+
+
+def _data_uri(chemin):
     import base64
     try:
-        with open(core.P.signature, "rb") as f:
+        with open(chemin, "rb") as f:
             return "data:image/png;base64," + base64.b64encode(f.read()).decode("ascii")
     except OSError:
         return ""
+
+
+# Tampon apposé comme à la main : gros, encre irrégulière, jamais posé deux fois pareil
+OPACITE_TAMPON = 0.88
+
+
+def coup_de_tampon(graine=None):
+    """Tirage d'un coup de tampon : inclinaison (jamais droite), décalage et taille, en fractions."""
+    import random
+    r = random.Random(graine)
+    angle = r.choice((-1, 1)) * r.uniform(5, 17) - 2          # un peu plus souvent penché vers la gauche
+    return {"angle": angle, "dx": r.uniform(-0.12, 0.12), "dy": r.uniform(-0.14, 0.14),
+            "echelle": r.uniform(0.93, 1.07), "graine": r.random()}
+
+
+def encrer(img, graine=0.0):
+    """Copie du tampon avec une encre inégale : taches plus claires et un côté moins appuyé."""
+    import random
+    from PyQt5.QtCore import Qt, QPointF
+    from PyQt5.QtGui import QImage, QPainter, QColor, QLinearGradient
+    r = random.Random(graine)
+    res = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    bruit = QImage(18, 18, QImage.Format_ARGB32_Premultiplied)
+    for x in range(18):
+        for y in range(18):
+            a = r.randint(195, 255) if r.random() > 0.12 else r.randint(115, 185)
+            bruit.setPixelColor(x, y, QColor(0, 0, 0, a))
+    bruit = bruit.scaled(res.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    p = QPainter(res)
+    p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    p.drawImage(0, 0, bruit)
+    angle = r.uniform(0, 6.283)
+    import math
+    c = QPointF(res.width() / 2, res.height() / 2)
+    d = QPointF(math.cos(angle) * res.width() / 2, math.sin(angle) * res.height() / 2)
+    g = QLinearGradient(c - d, c + d)
+    g.setColorAt(0, QColor(0, 0, 0, 255))
+    g.setColorAt(1, QColor(0, 0, 0, r.randint(150, 200)))       # côté moins appuyé
+    p.fillRect(res.rect(), g)
+    p.end()
+    return res
+
+
+def _png_data_uri(img):
+    import base64
+    from PyQt5.QtCore import QBuffer, QByteArray, QIODevice
+    octets = QByteArray()
+    tampon = QBuffer(octets)
+    tampon.open(QIODevice.WriteOnly)
+    img.save(tampon, "PNG")
+    return "data:image/png;base64," + base64.b64encode(bytes(octets)).decode("ascii")
+
+
+def dessiner_signature_et_tampon(p, zone, signature, tampon, graine=None):
+    """Signature dans la zone ; tampon gros et penché par-dessus, à droite (ou au centre s'il est seul).
+    Il peut déborder du cadre, comme un vrai coup de tampon."""
+    from PyQt5.QtCore import QRectF
+    from PyQt5.QtGui import QPainter
+
+    def ajuster(img, w_max, h_max):
+        e = min(w_max / img.width(), h_max / img.height())
+        return img.width() * e, img.height() * e
+
+    if signature is not None:
+        largeur = zone.width() * (0.7 if tampon is not None else 1)
+        w, h = ajuster(signature, largeur * 0.62, zone.height() * 0.5)     # taille d'une vraie signature
+        p.drawImage(QRectF(zone.x() + (largeur - w) / 2, zone.center().y() - h / 2, w, h), signature)
+    if tampon is not None:
+        t = coup_de_tampon(graine)
+        cote = zone.height() * (1.6 if signature is not None else 1.6) * t["echelle"]
+        cote = min(cote, zone.width() * 0.62)
+        w, h = ajuster(tampon, cote, cote)
+        cx = (zone.right() - w * 0.42 if signature is not None else zone.center().x()) + t["dx"] * zone.width() * 0.5
+        cy = zone.center().y() + t["dy"] * zone.height()
+        p.save()
+        p.setCompositionMode(QPainter.CompositionMode_Multiply)
+        p.translate(cx, cy)
+        p.rotate(t["angle"])
+        p.setOpacity(OPACITE_TAMPON)
+        p.drawImage(QRectF(-w / 2, -h / 2, w, h), encrer(tampon, t["graine"]))
+        p.restore()
+
+
+def bloc_signature_et_tampon(graine=None):
+    """HTML de l'encadré « Service Informatique » des attestations : signature, gros tampon penché par-dessus.
+    Sans image, la place reste libre pour signer à la main."""
+    sig = _data_uri(core.P.signature) if signature_service() is not None else ""
+    img_tampon = tampon_service()
+    if not sig and img_tampon is None:
+        return "<br><br><br><br>"
+    haut = 96
+    html = f'<div style="position: relative; height: {haut}px; margin-bottom: 2px;">'
+    if sig:
+        largeur = "66%" if img_tampon is not None else "100%"
+        html += (f'<div style="position: absolute; left: 0; top: 0; width: {largeur}; height: {haut}px; '
+                 f'display: flex; align-items: center; justify-content: center;">'
+                 f'<img src="{sig}" style="max-width: 62%; max-height: 40px;"></div>')
+    if img_tampon is not None:
+        t = coup_de_tampon(graine)
+        cote = round((150 if sig else 140) * t["echelle"])
+        centre_x = (73 if sig else 50) + t["dx"] * 40              # en % de la largeur de l'encadré
+        centre_y = haut / 2 + (0 if sig else 8) + t["dy"] * haut
+        tam = _png_data_uri(encrer(img_tampon, t["graine"]))
+        html += (f'<img src="{tam}" style="position: absolute; width: {cote}px; height: {cote}px; '
+                 f'object-fit: contain; left: calc({centre_x:.1f}% - {cote / 2:.0f}px); '
+                 f'top: {centre_y - cote / 2:.0f}px; transform: rotate({t["angle"]:.1f}deg); '
+                 f'opacity: {OPACITE_TAMPON}; mix-blend-mode: multiply;">')
+    return html + "</div>"
 
 
 def preparer_signature(source):
@@ -198,6 +315,7 @@ def bon_de_pret(id_pret, date_pret, emprunteur, materiel, commentaire, chemin, p
     printer.setDocName(f"Bon de prêt {emprunteur}")
     mm = printer.resolution() / 25.4
     signature = signature_service()
+    tampon = tampon_service()
     from PyQt5.QtGui import QImage
     embleme = QImage(core.ressource("logo-embleme.png"))
     trait, filet, fond_doux = QColor("#c9d1d9"), QColor("#e3e8ee"), QColor("#f3f6f9")
@@ -285,10 +403,7 @@ def bon_de_pret(id_pret, date_pret, emprunteur, materiel, commentaire, chemin, p
         texte(p, r_emp.x() + 4 * mm, r_emp.y() + 2.5 * mm, ls - 8 * mm, "Signature de l'emprunteur", police(8.5, True))
         texte(p, r_emp.x() + 4 * mm, r_emp.y() + 6.5 * mm, ls - 8 * mm, "précédée de « Lu et approuvé »", police(7.5), DOUX)
         zone = QRectF(r_srv.x() + 4 * mm, r_srv.y() + 8 * mm, ls - 8 * mm, haut_sig - 10 * mm)
-        if signature is not None:
-            echelle = min(zone.width() / signature.width(), zone.height() / signature.height())
-            w, hh = signature.width() * echelle, signature.height() * echelle
-            p.drawImage(QRectF(zone.center().x() - w / 2, zone.center().y() - hh / 2, w, hh), signature)
+        dessiner_signature_et_tampon(p, zone, signature, tampon)
         texte(p, x0, r_srv.bottom() + 2 * mm, larg, f"Réf. {id_pret}", police(7, famille="Consolas"), DOUX,
               aligne=Qt.AlignRight, lignes_max=1)
 
@@ -329,9 +444,7 @@ class GenerateurAttestation(QObject):
             </div>"""
         # Fonction de remplacement : les « \\ » de la saisie ne sont pas interprétés par re.sub
         html = re.sub(r'<div class="fields">[\s\S]*?</div>', lambda _m: champs, html, count=1)
-        image = _signature_data_uri() if signature_service() is not None else ""
-        bloc = (f'<div style="text-align: center; margin-top: 6px;">'
-                + (f'<img src="{image}" style="max-width: 70%; max-height: 72px;"><br>' if image else '<br><br><br><br>')
+        bloc = (f'<div style="text-align: center; margin-top: 6px;">{bloc_signature_et_tampon()}'
                 + f'<span style="font-size: 9pt;">{SERVICE}, {ETABLISSEMENT}<br>le {esc(date_demande) or datetime.now().strftime("%d/%m/%Y")}</span></div>')
         html = html.replace("<!--signature_service-->", bloc)
         html = html.replace("</head>", """<style> body { zoom: 0.9; margin: 0 auto; padding-top: 30mm;
@@ -349,10 +462,37 @@ class GenerateurAttestation(QObject):
             self.page = None
 
 
-def etiquettes(liste, chemin):
+CASES_PLANCHE = 24       # 3 colonnes × 8 lignes
+
+
+def positions_etiquettes(n, libres=None):
+    """Emplacements [(planche, case)] de n étiquettes : d'abord les cases libres de la planche entamée
+    (toutes si libres vaut None, aucune si elle est vide), dans l'ordre, puis des planches neuves."""
+    libres = sorted(set(libres)) if libres else list(range(CASES_PLANCHE)) if libres is None else []
+    res = [(0, c) for c in libres[:n]]
+    planche = 1 if libres else 0
+    while len(res) < n:
+        res += [(planche, c) for c in range(min(CASES_PLANCHE, n - len(res)))]
+        planche += 1
+    return res
+
+
+def cases_occupees_apres(occupees, positions):
+    """Cases déjà utilisées de la planche qui reste en main après l'impression (vide : planche neuve)."""
+    if not positions:
+        return set(occupees)
+    derniere = positions[-1][0]
+    cases = {c for pl, c in positions if pl == derniere}
+    if derniere == 0:
+        cases |= set(occupees)
+    return set() if len(cases) >= CASES_PLANCHE else cases
+
+
+def etiquettes(liste, chemin, libres=None):
     """
     Planche A4 d'étiquettes à code-barres (3 × 8 étiquettes de 70 × 37 mm, format courant).
     liste : [(code, libellé)], ex. [("CPC-03", "Chargeur PC n° 3")].
+    libres : cases encore disponibles de la planche entamée (0 à 23, de gauche à droite et de haut en bas).
     """
     from PyQt5.QtCore import QRectF, Qt
     from PyQt5.QtGui import QPainter, QFont, QColor
@@ -368,10 +508,11 @@ def etiquettes(liste, chemin):
     marge_haut = (297.0 - lignes * haut) / 2
     p = QPainter(printer)
     try:
-        for i, (code, libelle_txt) in enumerate(liste):
-            if i and i % (colonnes * lignes) == 0:
+        planche = 0
+        for (code, libelle_txt), (pl, pos) in zip(liste, positions_etiquettes(len(liste), libres)):
+            while planche < pl:
                 printer.newPage()
-            pos = i % (colonnes * lignes)
+                planche += 1
             x0 = (pos % colonnes) * larg * mm
             y0 = (marge_haut + (pos // colonnes) * haut) * mm
             interieur = QRectF(x0 + 4 * mm, y0 + 3 * mm, (larg - 8) * mm, (haut - 6) * mm)
